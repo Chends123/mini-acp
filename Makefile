@@ -1,4 +1,4 @@
-.PHONY: build lint test check
+.PHONY: build lint test web-check check
 
 build:
 	go build -o bin/miniacp ./cmd/miniacp
@@ -9,4 +9,10 @@ lint:
 test:
 	go test -race -count=1 -cover ./...
 
-check: lint test
+web-check:
+	pnpm --dir web typecheck
+	pnpm --dir web lint
+	pnpm --dir web test
+	pnpm --dir web build
+
+check: lint test web-check
