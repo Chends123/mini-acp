@@ -1,0 +1,92 @@
+:root {
+  /* Architectural cool slate / graphite workbench palette */
+  --bg-canvas: #f4f6f9;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f8fafc;
+  --bg-surface-hover: #f1f5f9;
+
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+
+  /* Deliberate cobalt engineering accent */
+  --accent-primary: #1d4ed8;
+  --accent-primary-hover: #1e40af;
+  --accent-surface: #eff6ff;
+  --accent-border: #bfdbfe;
+
+  /* Semantic state tokens */
+  --state-success-fg: #047857;
+  --state-success-bg: #ecfdf5;
+  --state-success-border: #a7f3d0;
+
+  --state-warning-fg: #b45309;
+  --state-warning-bg: #fffbeb;
+  --state-warning-border: #fde68a;
+
+  --state-error-fg: #be123c;
+  --state-error-bg: #fff1f2;
+  --state-error-border: #fecdd3;
+
+  --state-neutral-fg: #475569;
+  --state-neutral-bg: #f1f5f9;
+  --state-neutral-border: #cbd5e1;
+
+  /* Typography: 2 purposeful families + strict body scale */
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont,
+    "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas,
+    monospace;
+
+  --text-heading: 1.125rem; /* 18px */
+  --text-body: 0.875rem; /* 14px */
+  --text-sm: 0.8125rem; /* 13px */
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+
+  --ease-out-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-fast: 160ms var(--ease-out-snappy);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono-text {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
