@@ -17,6 +17,7 @@ type scheduleSnapshotData struct {
 	nodeEpochByID      map[domain.NodeID]int64
 	currentWaitByTask  map[domain.TaskID]string
 	currentAttemptByID map[domain.TaskID]int
+	createdAtByID      map[domain.TaskID]time.Time
 }
 
 // RunScheduleOnce executes one opportunistic scheduling pass under non-blocking advisory
@@ -58,7 +59,7 @@ func (c *Coordinator) RunScheduleOnce(ctx context.Context) (int, error) {
 	if err := applyWaitReasonsTx(ctx, tx, now, plan.TaskWaitReasons, data.currentWaitByTask); err != nil {
 		return 0, err
 	}
-	if err := applyPlacementsTx(ctx, tx, now, plan.Placements, data.nodeEpochByID, data.currentAttemptByID); err != nil {
+	if err := applyPlacementsTx(ctx, tx, now, plan.Placements, data.nodeEpochByID, data.currentAttemptByID, data.createdAtByID); err != nil {
 		return 0, err
 	}
 
@@ -93,9 +94,15 @@ func loadScheduleSnapshotTx(ctx context.Context, tx pgx.Tx, now time.Time) (sche
 		nodes[i].FreeGPUs = freeByNode[nodes[i].NodeID]
 	}
 
-	queuedTasks, currentWaitByTask, currentAttemptByID, err := loadLockedQueuedTasksTx(ctx, tx)
+	queuedTasks, currentWaitByTask, currentAttemptByID, createdAtByID, err := loadLockedQueuedTasksTx(ctx, tx)
 	if err != nil {
 		return scheduleSnapshotData{}, err
+	}
+	// Ensure snap.Now is never behind any queued task's created_at if submitted just after queryNow.
+	for _, qt := range queuedTasks {
+		if now.Before(qt.CreatedAt) {
+			now = qt.CreatedAt
+		}
 	}
 
 	return scheduleSnapshotData{
@@ -108,6 +115,7 @@ func loadScheduleSnapshotTx(ctx context.Context, tx pgx.Tx, now time.Time) (sche
 		nodeEpochByID:      nodeEpochByID,
 		currentWaitByTask:  currentWaitByTask,
 		currentAttemptByID: currentAttemptByID,
+		createdAtByID:      createdAtByID,
 	}, nil
 }
 
@@ -211,7 +219,7 @@ func loadFreeGPUsByNodeTx(ctx context.Context, tx pgx.Tx) (map[domain.NodeID]dom
 func loadLockedQueuedTasksTx(
 	ctx context.Context,
 	tx pgx.Tx,
-) ([]policy.QueuedTask, map[domain.TaskID]string, map[domain.TaskID]int, error) {
+) ([]policy.QueuedTask, map[domain.TaskID]string, map[domain.TaskID]int, map[domain.TaskID]time.Time, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT task_id, gpu_count, flavor, priority, created_at, wait_reason, current_attempt
 		FROM tasks
@@ -220,13 +228,14 @@ func loadLockedQueuedTasksTx(
 		FOR UPDATE
 	`)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("lock queued tasks: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("lock queued tasks: %w", err)
 	}
 	defer rows.Close()
 
 	var queued []policy.QueuedTask
 	waitReasons := make(map[domain.TaskID]string)
 	attempts := make(map[domain.TaskID]int)
+	createdAts := make(map[domain.TaskID]time.Time)
 	for rows.Next() {
 		var (
 			taskID         domain.TaskID
@@ -238,7 +247,7 @@ func loadLockedQueuedTasksTx(
 			currentAttempt int
 		)
 		if err := rows.Scan(&taskID, &gpuCount, &flavor, &priority, &createdAt, &waitReason, &currentAttempt); err != nil {
-			return nil, nil, nil, fmt.Errorf("scan queued task: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("scan queued task: %w", err)
 		}
 		queued = append(queued, policy.QueuedTask{
 			TaskID:    taskID,
@@ -249,11 +258,12 @@ func loadLockedQueuedTasksTx(
 		})
 		waitReasons[taskID] = waitReason
 		attempts[taskID] = currentAttempt
+		createdAts[taskID] = createdAt
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, nil, fmt.Errorf("iterate queued tasks: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("iterate queued tasks: %w", err)
 	}
-	return queued, waitReasons, attempts, nil
+	return queued, waitReasons, attempts, createdAts, nil
 }
 
 func applyReservationDiffsTx(ctx context.Context, tx pgx.Tx, now time.Time, plan policy.PlanResult) error {
@@ -327,8 +337,12 @@ func applyPlacementsTx(
 	placements []policy.Placement,
 	nodeEpochByID map[domain.NodeID]int64,
 	currentAttemptByID map[domain.TaskID]int,
+	createdAtByID map[domain.TaskID]time.Time,
 ) error {
 	for _, p := range placements {
+		createdAt := createdAtByID[p.TaskID]
+		startedAt := clampNotBefore(now, &createdAt)
+
 		slots, err := selectFreeSlotsForUpdateTx(ctx, tx, p.NodeID, p.GPUCount)
 		if err != nil {
 			return err
@@ -350,7 +364,7 @@ func applyPlacementsTx(
 			UPDATE gpu_slots
 			SET task_id = $1, attempt_no = $2, updated_at = $3
 			WHERE node_id = $4 AND slot_index = ANY($5::integer[])
-		`, p.TaskID, int(attemptNo), now, string(p.NodeID), slots)
+		`, p.TaskID, int(attemptNo), startedAt, string(p.NodeID), slots)
 		if err != nil {
 			return fmt.Errorf("allocate gpu_slots on %s for task %s: %w", p.NodeID, p.TaskID, err)
 		}
@@ -371,7 +385,7 @@ func applyPlacementsTx(
 			    finished_at = NULL,
 			    updated_at = $4
 			WHERE task_id = $1 AND status = 'QUEUED'
-		`, p.TaskID, string(p.NodeID), int(attemptNo), now)
+		`, p.TaskID, string(p.NodeID), int(attemptNo), startedAt)
 		if err != nil {
 			return fmt.Errorf("transition task %s to RUNNING: %w", p.TaskID, err)
 		}
@@ -388,7 +402,7 @@ func applyPlacementsTx(
 				$1, $2, $3, $4, $5,
 				$6::integer[], 'RUNNING', 'Pending', '', $7
 			)
-		`, p.TaskID, int(attemptNo), jobName, string(p.NodeID), nodeEpoch, slots, now); err != nil {
+		`, p.TaskID, int(attemptNo), jobName, string(p.NodeID), nodeEpoch, slots, startedAt); err != nil {
 			return fmt.Errorf("insert task_attempt for %s/%d: %w", p.TaskID, attemptNo, err)
 		}
 	}

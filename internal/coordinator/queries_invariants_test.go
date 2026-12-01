@@ -307,6 +307,30 @@ func TestAssertInvariantsDetectsCorruptions(t *testing.T) {
 				execSQL("INSERT INTO node_reservations (node_id, task_id) VALUES ('node-b', $1), ('node-c', $2)", q1.Task.TaskID, q2.Task.TaskID)
 			},
 		},
+		{
+			name: "running attempt node_epoch mismatch",
+			corrupt: func(t *testing.T, _ context.Context, _ *coordinator.Coordinator, runTaskID domain.TaskID, execSQL func(string, ...any)) {
+				execSQL("UPDATE nodes SET node_epoch = 5 WHERE node_id = 'node-b'")
+			},
+		},
+		{
+			name: "orphan terminal attempt after task deletion",
+			corrupt: func(t *testing.T, ctx context.Context, coord *coordinator.Coordinator, runTaskID domain.TaskID, execSQL func(string, ...any)) {
+				if _, err := coord.CompleteTask(ctx, runTaskID, nil); err != nil {
+					t.Fatalf("CompleteTask: %v", err)
+				}
+				execSQL("DELETE FROM tasks WHERE task_id = $1", runTaskID)
+			},
+		},
+		{
+			name: "terminal task with dangling assigned_node_id",
+			corrupt: func(t *testing.T, ctx context.Context, coord *coordinator.Coordinator, runTaskID domain.TaskID, execSQL func(string, ...any)) {
+				if _, err := coord.CompleteTask(ctx, runTaskID, nil); err != nil {
+					t.Fatalf("CompleteTask: %v", err)
+				}
+				execSQL("UPDATE tasks SET assigned_node_id = 'ghost-node' WHERE task_id = $1", runTaskID)
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -346,5 +370,91 @@ func TestAssertInvariantsDetectsCorruptions(t *testing.T) {
 				t.Fatalf("AssertInvariants failed to detect corruption %q", tc.name)
 			}
 		})
+	}
+}
+
+func TestAdversarialCoordinatorRegressions(t *testing.T) {
+	coord, pool := newTestCoordinator(t, coordinator.Config{})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 1. RV=0 cannot overwrite a node that already holds a positive Kubernetes ResourceVersion.
+	mustSyncNode(t, coord, coordinator.NodeObservation{
+		NodeID: "node-rv", Flavor: "a100", GPUModel: "A100", TotalGPUs: 4, K8sState: domain.NodeReady, ResourceVersion: 500,
+	})
+	sub, err := coord.SubmitTask(ctx, coordinator.SubmitParams{
+		Input: domain.RawSubmissionInput{Name: "mesh alpha beta", GPUCount: 2, Flavor: "a100"},
+	})
+	if err != nil {
+		t.Fatalf("submit mesh alpha beta: %v", err)
+	}
+	if _, err := coord.SubmitTask(ctx, coordinator.SubmitParams{
+		Input: domain.RawSubmissionInput{Name: "alpha", GPUCount: 2, Flavor: "a100"},
+	}); err != nil {
+		t.Fatalf("submit alpha: %v", err)
+	}
+	if _, err := coord.RunScheduleOnce(ctx); err != nil {
+		t.Fatalf("RunScheduleOnce: %v", err)
+	}
+
+	// Send RV=0 DOWN after RV=500 -> must be fenced as non-advancing!
+	mustSyncNode(t, coord, coordinator.NodeObservation{
+		NodeID: "node-rv", Flavor: "a100", GPUModel: "A100", TotalGPUs: 0, K8sState: domain.NodeDown, ResourceVersion: 0,
+	})
+	detail, err := coord.GetTask(ctx, sub.Task.TaskID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if detail.Status != domain.TaskRunning {
+		t.Fatalf("RV=0 bypassed last_k8s_rv=500 fence and evicted task to %s", detail.Status)
+	}
+	if detail.StartedAt == nil || detail.StartedAt.Before(detail.CreatedAt) {
+		t.Fatalf("invalid started_at=%v vs created_at=%v", detail.StartedAt, detail.CreatedAt)
+	}
+
+	// 2. Literal substring query " alpha " matches "mesh alpha beta" and NOT "alpha".
+	filtered, err := coord.ListTasks(ctx, coordinator.ListTasksFilter{Query: " alpha "})
+	if err != nil {
+		t.Fatalf("ListTasks literal space query: %v", err)
+	}
+	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].Name != "mesh alpha beta" {
+		t.Fatalf("expected literal ' alpha ' to match only 'mesh alpha beta', got %+v", filtered)
+	}
+
+	// 3. Concurrent Migrate during active scheduling & task submission causes zero 40P01 deadlocks.
+	errCh := make(chan error, 8)
+	for range 4 {
+		go func() {
+			for range 15 {
+				if mErr := coordinator.Migrate(ctx, pool); mErr != nil {
+					errCh <- mErr
+					return
+				}
+			}
+			errCh <- nil
+		}()
+		go func() {
+			for range 15 {
+				if _, sErr := coord.SubmitTask(ctx, coordinator.SubmitParams{
+					Input: domain.RawSubmissionInput{Name: "mig-race", GPUCount: 1, Flavor: "a100"},
+				}); sErr != nil {
+					errCh <- sErr
+					return
+				}
+				if _, rErr := coord.RunScheduleOnce(ctx); rErr != nil {
+					errCh <- rErr
+					return
+				}
+			}
+			errCh <- nil
+		}()
+	}
+	for range 8 {
+		if gErr := <-errCh; gErr != nil {
+			t.Fatalf("concurrent Migrate/Schedule race failed: %v", gErr)
+		}
+	}
+	if err := coord.AssertInvariants(ctx); err != nil {
+		t.Fatalf("AssertInvariants after Migrate race failed: %v", err)
 	}
 }

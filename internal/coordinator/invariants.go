@@ -19,6 +19,7 @@ type invNode struct {
 	adminState *domain.NodeState
 	k8sState   domain.NodeState
 	state      domain.NodeState
+	nodeEpoch  int64
 }
 
 type invSlot struct {
@@ -35,13 +36,18 @@ type invTask struct {
 	status         domain.TaskStatus
 	assignedNodeID *domain.NodeID
 	currentAttempt int
+	hasStartedAt   bool
+	hasFinishedAt  bool
 }
 
 type invAttempt struct {
-	taskID     domain.TaskID
-	attemptNo  int
-	nodeID     domain.NodeID
-	gpuIndices []int
+	taskID        domain.TaskID
+	attemptNo     int
+	nodeID        domain.NodeID
+	nodeEpoch     int64
+	gpuIndices    []int
+	status        domain.AttemptStatus
+	hasFinishedAt bool
 }
 
 type invReservation struct {
@@ -50,11 +56,11 @@ type invReservation struct {
 }
 
 type invSnapshot struct {
-	nodes           map[domain.NodeID]invNode
-	slots           []invSlot
-	tasks           map[domain.TaskID]invTask
-	runningAttempts []invAttempt
-	reservations    []invReservation
+	nodes        map[domain.NodeID]invNode
+	slots        []invSlot
+	tasks        map[domain.TaskID]invTask
+	allAttempts  []invAttempt
+	reservations []invReservation
 }
 
 type invTierKey struct {
@@ -92,7 +98,7 @@ func loadInvariantSnapshotTx(ctx context.Context, tx pgx.Tx) (invSnapshot, error
 	if err != nil {
 		return invSnapshot{}, err
 	}
-	attempts, err := loadInvRunningAttemptsTx(ctx, tx)
+	attempts, err := loadInvAllAttemptsTx(ctx, tx)
 	if err != nil {
 		return invSnapshot{}, err
 	}
@@ -101,17 +107,17 @@ func loadInvariantSnapshotTx(ctx context.Context, tx pgx.Tx) (invSnapshot, error
 		return invSnapshot{}, err
 	}
 	return invSnapshot{
-		nodes:           nodes,
-		slots:           slots,
-		tasks:           tasks,
-		runningAttempts: attempts,
-		reservations:    reservations,
+		nodes:        nodes,
+		slots:        slots,
+		tasks:        tasks,
+		allAttempts:  attempts,
+		reservations: reservations,
 	}, nil
 }
 
 func loadInvNodesTx(ctx context.Context, tx pgx.Tx) (map[domain.NodeID]invNode, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT node_id, flavor, total_gpus, admin_state, k8s_state, state
+		SELECT node_id, flavor, total_gpus, admin_state, k8s_state, state, node_epoch
 		FROM nodes
 		ORDER BY node_id ASC
 	`)
@@ -129,8 +135,9 @@ func loadInvNodesTx(ctx context.Context, tx pgx.Tx) (map[domain.NodeID]invNode, 
 			adminState *string
 			k8sState   string
 			state      string
+			nodeEpoch  int64
 		)
-		if err := rows.Scan(&nodeID, &flavor, &totalGPUs, &adminState, &k8sState, &state); err != nil {
+		if err := rows.Scan(&nodeID, &flavor, &totalGPUs, &adminState, &k8sState, &state, &nodeEpoch); err != nil {
 			return nil, fmt.Errorf("invariant scan node: %w", err)
 		}
 		id := domain.NodeID(nodeID)
@@ -141,6 +148,7 @@ func loadInvNodesTx(ctx context.Context, tx pgx.Tx) (map[domain.NodeID]invNode, 
 			adminState: nodeStatePtrFromString(adminState),
 			k8sState:   domain.NodeState(k8sState),
 			state:      domain.NodeState(state),
+			nodeEpoch:  nodeEpoch,
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -190,7 +198,9 @@ func loadInvSlotsTx(ctx context.Context, tx pgx.Tx) ([]invSlot, error) {
 
 func loadInvTasksTx(ctx context.Context, tx pgx.Tx) (map[domain.TaskID]invTask, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT task_id, gpu_count, flavor, status, assigned_node_id, current_attempt
+		SELECT task_id, gpu_count, flavor, status, assigned_node_id, current_attempt,
+		       (started_at IS NOT NULL) AS has_started_at,
+		       (finished_at IS NOT NULL) AS has_finished_at
 		FROM tasks
 	`)
 	if err != nil {
@@ -207,8 +217,10 @@ func loadInvTasksTx(ctx context.Context, tx pgx.Tx) (map[domain.TaskID]invTask, 
 			status         string
 			assignedNodeID *string
 			currentAttempt int
+			hasStartedAt   bool
+			hasFinishedAt  bool
 		)
-		if err := rows.Scan(&taskID, &gpuCount, &flavor, &status, &assignedNodeID, &currentAttempt); err != nil {
+		if err := rows.Scan(&taskID, &gpuCount, &flavor, &status, &assignedNodeID, &currentAttempt, &hasStartedAt, &hasFinishedAt); err != nil {
 			return nil, fmt.Errorf("invariant scan task: %w", err)
 		}
 		tasks[taskID] = invTask{
@@ -218,6 +230,8 @@ func loadInvTasksTx(ctx context.Context, tx pgx.Tx) (map[domain.TaskID]invTask, 
 			status:         domain.TaskStatus(status),
 			assignedNodeID: nodeIDPtrFromString(assignedNodeID),
 			currentAttempt: currentAttempt,
+			hasStartedAt:   hasStartedAt,
+			hasFinishedAt:  hasFinishedAt,
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -226,38 +240,44 @@ func loadInvTasksTx(ctx context.Context, tx pgx.Tx) (map[domain.TaskID]invTask, 
 	return tasks, nil
 }
 
-func loadInvRunningAttemptsTx(ctx context.Context, tx pgx.Tx) ([]invAttempt, error) {
+func loadInvAllAttemptsTx(ctx context.Context, tx pgx.Tx) ([]invAttempt, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT task_id, attempt_no, node_id, gpu_indices
+		SELECT task_id, attempt_no, node_id, node_epoch, gpu_indices, status,
+		       (finished_at IS NOT NULL) AS has_finished_at
 		FROM task_attempts
-		WHERE status = 'RUNNING'
 		ORDER BY task_id ASC, attempt_no ASC
 	`)
 	if err != nil {
-		return nil, fmt.Errorf("invariant query running task_attempts: %w", err)
+		return nil, fmt.Errorf("invariant query task_attempts: %w", err)
 	}
 	defer rows.Close()
 
 	var attempts []invAttempt
 	for rows.Next() {
 		var (
-			taskID       domain.TaskID
-			attemptNo    int
-			nodeID       string
-			gpuIndices32 []int32
+			taskID        domain.TaskID
+			attemptNo     int
+			nodeID        string
+			nodeEpoch     int64
+			gpuIndices32  []int32
+			status        string
+			hasFinishedAt bool
 		)
-		if err := rows.Scan(&taskID, &attemptNo, &nodeID, &gpuIndices32); err != nil {
-			return nil, fmt.Errorf("invariant scan running attempt: %w", err)
+		if err := rows.Scan(&taskID, &attemptNo, &nodeID, &nodeEpoch, &gpuIndices32, &status, &hasFinishedAt); err != nil {
+			return nil, fmt.Errorf("invariant scan attempt: %w", err)
 		}
 		attempts = append(attempts, invAttempt{
-			taskID:     taskID,
-			attemptNo:  attemptNo,
-			nodeID:     domain.NodeID(nodeID),
-			gpuIndices: int32SliceToInt(gpuIndices32),
+			taskID:        taskID,
+			attemptNo:     attemptNo,
+			nodeID:        domain.NodeID(nodeID),
+			nodeEpoch:     nodeEpoch,
+			gpuIndices:    int32SliceToInt(gpuIndices32),
+			status:        domain.AttemptStatus(status),
+			hasFinishedAt: hasFinishedAt,
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("invariant iterate running task_attempts: %w", err)
+		return nil, fmt.Errorf("invariant iterate task_attempts: %w", err)
 	}
 	return attempts, nil
 }
@@ -383,22 +403,54 @@ func verifyRunningBijection(snap invSnapshot) []error {
 	}
 
 	attemptsByTask := make(map[domain.TaskID][]invAttempt)
-	for _, att := range snap.runningAttempts {
-		attemptsByTask[att.taskID] = append(attemptsByTask[att.taskID], att)
+	for _, att := range snap.allAttempts {
+		if _, nodeOK := snap.nodes[att.nodeID]; !nodeOK {
+			errs = append(errs, fmt.Errorf("attempt (%s, %d) references missing node %s", att.taskID, att.attemptNo, att.nodeID))
+		}
 		task, exists := snap.tasks[att.taskID]
 		if !exists {
-			errs = append(errs, fmt.Errorf("RUNNING attempt (%s, %d) references missing task", att.taskID, att.attemptNo))
-		} else if task.status != domain.TaskRunning {
-			errs = append(errs, fmt.Errorf("non-RUNNING task %s (status=%s) has RUNNING attempt %d", att.taskID, task.status, att.attemptNo))
+			errs = append(errs, fmt.Errorf("attempt (%s, %d) references missing task", att.taskID, att.attemptNo))
+			continue
+		}
+		if att.attemptNo > task.currentAttempt {
+			errs = append(errs, fmt.Errorf("attempt (%s, %d) exceeds task current_attempt=%d", att.taskID, att.attemptNo, task.currentAttempt))
+		}
+		if att.status == domain.AttemptRunning {
+			attemptsByTask[att.taskID] = append(attemptsByTask[att.taskID], att)
+			if task.status != domain.TaskRunning {
+				errs = append(errs, fmt.Errorf("non-RUNNING task %s (status=%s) has RUNNING attempt %d", att.taskID, task.status, att.attemptNo))
+			}
+			if att.hasFinishedAt {
+				errs = append(errs, fmt.Errorf("RUNNING attempt (%s, %d) has non-NULL finished_at", att.taskID, att.attemptNo))
+			}
+		} else if !att.hasFinishedAt {
+			errs = append(errs, fmt.Errorf("terminal attempt (%s, %d) status=%s missing finished_at", att.taskID, att.attemptNo, att.status))
 		}
 	}
 
 	for _, task := range snap.tasks {
-		if task.status == domain.TaskQueued && task.assignedNodeID != nil {
-			errs = append(errs, fmt.Errorf("QUEUED task %s still has assigned_node_id=%s", task.taskID, *task.assignedNodeID))
+		if task.assignedNodeID != nil {
+			if _, ok := snap.nodes[*task.assignedNodeID]; !ok {
+				errs = append(errs, fmt.Errorf("task %s assigned_node_id=%s references missing node", task.taskID, *task.assignedNodeID))
+			}
+		}
+		if task.status == domain.TaskQueued {
+			if task.assignedNodeID != nil {
+				errs = append(errs, fmt.Errorf("QUEUED task %s still has assigned_node_id=%s", task.taskID, *task.assignedNodeID))
+			}
+			if task.hasStartedAt || task.hasFinishedAt {
+				errs = append(errs, fmt.Errorf("QUEUED task %s has started_at or finished_at set", task.taskID))
+			}
+			continue
 		}
 		if task.status != domain.TaskRunning {
+			if !task.hasFinishedAt {
+				errs = append(errs, fmt.Errorf("terminal task %s (status=%s) missing finished_at", task.taskID, task.status))
+			}
 			continue
+		}
+		if !task.hasStartedAt || task.hasFinishedAt {
+			errs = append(errs, fmt.Errorf("RUNNING task %s has invalid timestamp state (started=%v, finished=%v)", task.taskID, task.hasStartedAt, task.hasFinishedAt))
 		}
 		errs = append(errs, verifySingleRunningTask(snap.nodes, task, attemptsByTask[task.taskID], slotsByTask[task.taskID])...)
 	}
@@ -436,6 +488,12 @@ func verifySingleRunningTask(
 		errs = append(errs, fmt.Errorf(
 			"RUNNING task %s (attempt=%d, node=%s) disagrees with RUNNING attempt (attempt=%d, node=%s)",
 			task.taskID, task.currentAttempt, *task.assignedNodeID, att.attemptNo, att.nodeID,
+		))
+	}
+	if ok && att.nodeEpoch != assignedNode.nodeEpoch {
+		errs = append(errs, fmt.Errorf(
+			"RUNNING attempt (%s, %d) node_epoch=%d disagrees with node %s node_epoch=%d",
+			task.taskID, att.attemptNo, att.nodeEpoch, assignedNode.nodeID, assignedNode.nodeEpoch,
 		))
 	}
 

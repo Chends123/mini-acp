@@ -54,8 +54,9 @@ func (c *Coordinator) SyncNodeFromK8s(ctx context.Context, obs NodeObservation) 
 			return true, nil
 		}
 
-		// Monotonic RV fencing: ignore strictly stale or duplicate positive ResourceVersions.
-		if cleanObs.ResourceVersion > 0 && cleanObs.ResourceVersion <= existing.lastK8sRV {
+		// Monotonic RV fencing: once a node carries a positive Kubernetes ResourceVersion,
+		// ignore any observation whose ResourceVersion does not strictly advance (including RV=0).
+		if existing.lastK8sRV > 0 && cleanObs.ResourceVersion <= existing.lastK8sRV {
 			return false, nil
 		}
 

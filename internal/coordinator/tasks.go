@@ -60,9 +60,9 @@ func (c *Coordinator) SubmitTask(ctx context.Context, params SubmitParams) (Subm
 		return SubmitResult{}, err
 	}
 
-	// Idempotency lookup precedes capacity admission so replays survive node shrink/removal.
+	// Fast lockless idempotency pre-check so replays survive node shrink/removal without locking nodes.
 	if idempKey != "" {
-		existing, found, err := c.lookupIdempotentTask(ctx, idempKey, payloadHash)
+		existing, found, err := lookupIdempotentTaskQuery(ctx, c.pool, idempKey, payloadHash)
 		if err != nil {
 			return SubmitResult{}, err
 		}
@@ -71,15 +71,7 @@ func (c *Coordinator) SubmitTask(ctx context.Context, params SubmitParams) (Subm
 		}
 	}
 
-	inventory, err := c.loadStaticNodeInventory(ctx)
-	if err != nil {
-		return SubmitResult{}, err
-	}
-	if err := policy.ValidateSubmission(spec.GPUCount, spec.Flavor, inventory); err != nil {
-		return SubmitResult{}, err
-	}
-
-	return c.insertTaskAtomic(ctx, idempKey, payloadHash, spec, maxRetries)
+	return c.admitAndInsertTaskAtomic(ctx, idempKey, payloadHash, spec, maxRetries)
 }
 
 func parseMaxRetries(raw *int) (int, error) {
@@ -92,10 +84,10 @@ func parseMaxRetries(raw *int) (int, error) {
 	return *raw, nil
 }
 
-func (c *Coordinator) lookupIdempotentTask(ctx context.Context, idempKey, payloadHash string) (TaskView, bool, error) {
+func lookupIdempotentTaskQuery(ctx context.Context, q queryRower, idempKey, payloadHash string) (TaskView, bool, error) {
 	query := "SELECT t.payload_hash, " + taskViewColumns + taskViewFrom + " WHERE t.idempotency_key = $1"
 	var existingHash string
-	view, err := scanTaskViewWithPrefix(c.pool.QueryRow(ctx, query, idempKey), &existingHash)
+	view, err := scanTaskViewWithPrefix(q.QueryRow(ctx, query, idempKey), &existingHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TaskView{}, false, nil
 	}
@@ -112,14 +104,15 @@ func (c *Coordinator) lookupIdempotentTask(ctx context.Context, idempKey, payloa
 	return view, true, nil
 }
 
-func (c *Coordinator) loadStaticNodeInventory(ctx context.Context) ([]policy.NodeSnapshot, error) {
-	rows, err := c.pool.Query(ctx, `
+func loadStaticNodeInventoryForShareTx(ctx context.Context, tx pgx.Tx) ([]policy.NodeSnapshot, error) {
+	rows, err := tx.Query(ctx, `
 		SELECT node_id, flavor, total_gpus, state
 		FROM nodes
 		ORDER BY node_id ASC
+		FOR SHARE
 	`)
 	if err != nil {
-		return nil, fmt.Errorf("query node inventory: %w", err)
+		return nil, fmt.Errorf("query node inventory for share: %w", err)
 	}
 	defer rows.Close()
 
@@ -147,7 +140,7 @@ func (c *Coordinator) loadStaticNodeInventory(ctx context.Context) ([]policy.Nod
 	return inventory, nil
 }
 
-func (c *Coordinator) insertTaskAtomic(
+func (c *Coordinator) admitAndInsertTaskAtomic(
 	ctx context.Context,
 	idempKey string,
 	payloadHash string,
@@ -166,6 +159,42 @@ func (c *Coordinator) insertTaskAtomic(
 		return SubmitResult{}, err
 	}
 
+	// Lock nodes FOR SHARE first (matching global nodes -> tasks lock order) so concurrent
+	// node capacity shrink cannot interleave between admission validation and task insertion.
+	inventory, err := loadStaticNodeInventoryForShareTx(ctx, tx)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+
+	// Re-check idempotency inside the transaction after acquiring the node share lock so that
+	// if a twin request committed right before a concurrent capacity shrink, we replay it
+	// consistently instead of failing capacity validation.
+	if idempKey != "" {
+		existing, found, err := lookupIdempotentTaskQuery(ctx, tx, idempKey, payloadHash)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		if found {
+			return SubmitResult{Task: existing, Created: false}, nil
+		}
+	}
+
+	if err := policy.ValidateSubmission(spec.GPUCount, spec.Flavor, inventory); err != nil {
+		if idempKey != "" {
+			if existing, found, lookupErr := lookupIdempotentTaskQuery(ctx, tx, idempKey, payloadHash); lookupErr != nil {
+				return SubmitResult{}, lookupErr
+			} else if found {
+				return SubmitResult{Task: existing, Created: false}, nil
+			}
+		}
+		return SubmitResult{}, err
+	}
+
+	now, err := queryNow(ctx, tx)
+	if err != nil {
+		return SubmitResult{}, err
+	}
+
 	var idempArg *string
 	conflictClause := ""
 	if idempKey != "" {
@@ -177,11 +206,11 @@ func (c *Coordinator) insertTaskAtomic(
 		INSERT INTO tasks (
 			task_id, idempotency_key, payload_hash, name, gpu_count, flavor,
 			priority, run_duration_sec, status, wait_reason, assigned_node_id,
-			current_attempt, max_retries
+			current_attempt, max_retries, created_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6,
 			$7, $8, 'QUEUED', 'WAITING_FOR_SCHEDULER', NULL,
-			0, $9
+			0, $9, $10, $10
 		)` + conflictClause + `
 		RETURNING task_id, name, gpu_count, flavor, priority, run_duration_sec,
 		          status, wait_reason, assigned_node_id, current_attempt, max_retries,
@@ -199,11 +228,12 @@ func (c *Coordinator) insertTaskAtomic(
 		int(spec.Priority),
 		spec.RunDurationSec,
 		maxRetries,
+		now,
 	))
 	if errors.Is(err, pgx.ErrNoRows) && idempKey != "" {
 		// Another concurrent request committed the same idempotency key first.
 		rollbackTx(tx)
-		existing, found, lookupErr := c.lookupIdempotentTask(ctx, idempKey, payloadHash)
+		existing, found, lookupErr := lookupIdempotentTaskQuery(ctx, c.pool, idempKey, payloadHash)
 		if lookupErr != nil {
 			return SubmitResult{}, lookupErr
 		}
@@ -242,13 +272,15 @@ func (c *Coordinator) CompleteTask(ctx context.Context, taskID domain.TaskID, fe
 		var (
 			statusRaw      string
 			currentAttempt int
+			createdAt      time.Time
+			startedAt      *time.Time
 		)
 		err := tx.QueryRow(ctx, `
-			SELECT status, current_attempt
+			SELECT status, current_attempt, created_at, started_at
 			FROM tasks
 			WHERE task_id = $1
 			FOR UPDATE
-		`, taskID).Scan(&statusRaw, &currentAttempt)
+		`, taskID).Scan(&statusRaw, &currentAttempt, &createdAt, &startedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("%w: task %s", domain.ErrNotFound, taskID)
 		}
@@ -272,10 +304,11 @@ func (c *Coordinator) CompleteTask(ctx context.Context, taskID domain.TaskID, fe
 			}
 		}
 
-		now, err := queryNow(ctx, tx)
+		rawNow, err := queryNow(ctx, tx)
 		if err != nil {
 			return false, err
 		}
+		now := clampNotBefore(rawNow, &createdAt, startedAt)
 
 		if _, err := tx.Exec(ctx, `
 			UPDATE gpu_slots
@@ -330,13 +363,15 @@ func (c *Coordinator) CancelTask(ctx context.Context, taskID domain.TaskID) (Tas
 		var (
 			statusRaw      string
 			currentAttempt int
+			createdAt      time.Time
+			startedAt      *time.Time
 		)
 		err := tx.QueryRow(ctx, `
-			SELECT status, current_attempt
+			SELECT status, current_attempt, created_at, started_at
 			FROM tasks
 			WHERE task_id = $1
 			FOR UPDATE
-		`, taskID).Scan(&statusRaw, &currentAttempt)
+		`, taskID).Scan(&statusRaw, &currentAttempt, &createdAt, &startedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("%w: task %s", domain.ErrNotFound, taskID)
 		}
@@ -353,10 +388,11 @@ func (c *Coordinator) CancelTask(ctx context.Context, taskID domain.TaskID) (Tas
 			return false, fmt.Errorf("%w: task %s in status %s cannot be canceled", domain.ErrStateConflict, taskID, status)
 		}
 
-		now, err := queryNow(ctx, tx)
+		rawNow, err := queryNow(ctx, tx)
 		if err != nil {
 			return false, err
 		}
+		now := clampNotBefore(rawNow, &createdAt, startedAt)
 
 		if status == domain.TaskQueued {
 			if _, err := tx.Exec(ctx, `DELETE FROM node_reservations WHERE task_id = $1`, taskID); err != nil {

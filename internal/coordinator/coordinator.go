@@ -54,8 +54,9 @@ func New(ctx context.Context, pool *pgxpool.Pool, cfg Config) (*Coordinator, err
 	}, nil
 }
 
-// Migrate applies all embedded SQL migrations sequentially inside a transaction serialized
-// by advisory lock 1000 so concurrent replica startups never race on DDL catalog entries.
+// Migrate applies any unapplied embedded SQL migrations sequentially inside a transaction
+// serialized by advisory locks 1000 and 1001 so rolling replica startups neither race on
+// DDL catalog entries nor deadlock with active RunScheduleOnce transactions.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool == nil {
 		return fmt.Errorf("%w: postgres pool must not be nil", domain.ErrInvalidInput)
@@ -76,14 +77,37 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", advisoryLockMigrate); err != nil {
 		return fmt.Errorf("acquire migration advisory lock: %w", err)
 	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", advisoryLockState); err != nil {
+		return fmt.Errorf("acquire state advisory lock for migration: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version    TEXT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+		)
+	`); err != nil {
+		return fmt.Errorf("ensure schema_migrations table: %w", err)
+	}
 
 	for _, name := range entries {
+		var alreadyApplied bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&alreadyApplied); err != nil {
+			return fmt.Errorf("check migration %s status: %w", name, err)
+		}
+		if alreadyApplied {
+			continue
+		}
+
 		rawSQL, err := fs.ReadFile(migrations.FS, name)
 		if err != nil {
 			return fmt.Errorf("read embedded migration %s: %w", name, err)
 		}
 		if _, err := tx.Exec(ctx, string(rawSQL)); err != nil {
 			return fmt.Errorf("execute migration %s: %w", name, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, name); err != nil {
+			return fmt.Errorf("record migration %s: %w", name, err)
 		}
 	}
 
@@ -196,10 +220,20 @@ func notifyWake(ctx context.Context, tx pgx.Tx, payload string) error {
 
 func queryNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 	var now time.Time
-	if err := tx.QueryRow(ctx, "SELECT now()").Scan(&now); err != nil {
-		return time.Time{}, fmt.Errorf("query postgres now(): %w", err)
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("query postgres clock_timestamp(): %w", err)
 	}
 	return now, nil
+}
+
+func clampNotBefore(ts time.Time, bounds ...*time.Time) time.Time {
+	out := ts
+	for _, b := range bounds {
+		if b != nil && out.Before(*b) {
+			out = *b
+		}
+	}
+	return out
 }
 
 func isCleanUTF8Text(s string) bool {

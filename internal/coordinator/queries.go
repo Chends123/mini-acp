@@ -271,7 +271,7 @@ func buildListTasksWhere(filter ListTasksFilter) (string, []any) {
 		args = append(args, flavor)
 		conds = append(conds, fmt.Sprintf("t.flavor = $%d", len(args)))
 	}
-	if q := strings.TrimSpace(filter.Query); q != "" {
+	if q := filter.Query; q != "" {
 		args = append(args, "%"+escapeLikePattern(q)+"%")
 		idx := len(args)
 		conds = append(conds, fmt.Sprintf(`(t.name ILIKE $%d ESCAPE '\' OR t.task_id::text ILIKE $%d ESCAPE '\')`, idx, idx))
