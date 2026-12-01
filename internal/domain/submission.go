@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 )
@@ -20,7 +21,28 @@ const (
 	MaxRunDurationSec = 86400
 	// MaxTaskNameLen is the maximum permitted character length for a trimmed task name.
 	MaxTaskNameLen = 128
+	// MaxIdempotencyKeyLen is the maximum character length for an Idempotency-Key header.
+	MaxIdempotencyKeyLen = 128
+	// MaxGPUCount bounds GPUCount to PostgreSQL INTEGER range.
+	MaxGPUCount GPUCount = math.MaxInt32
 )
+
+// ParseIdempotencyKey validates an optional client Idempotency-Key header.
+// An empty string indicates no idempotency key was supplied; whitespace-only or >128-rune keys are rejected.
+func ParseIdempotencyKey(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if !isCleanUTF8Text(raw) {
+		return "", fmt.Errorf("%w: idempotency_key contains invalid UTF-8 or NUL byte", ErrInvalidInput)
+	}
+	trimmed := strings.TrimSpace(raw)
+	runeLen := utf8.RuneCountInString(trimmed)
+	if runeLen == 0 || runeLen > MaxIdempotencyKeyLen {
+		return "", fmt.Errorf("%w: idempotency_key length must be between 1 and %d", ErrInvalidInput, MaxIdempotencyKeyLen)
+	}
+	return trimmed, nil
+}
 
 // RawSubmissionInput captures boundary task submission fields where optional values may be omitted.
 type RawSubmissionInput struct {
@@ -76,12 +98,15 @@ func (s SubmissionSpec) Normalize() SubmissionSpec {
 // Validate checks that s satisfies all submission constraints.
 // Name is evaluated after trimming leading and trailing whitespace.
 func (s SubmissionSpec) Validate() error {
+	if !isCleanUTF8Text(s.Name) || !isCleanUTF8Text(string(s.Flavor)) {
+		return fmt.Errorf("%w: name and flavor must be valid UTF-8 without NUL bytes", ErrInvalidInput)
+	}
 	nameLen := utf8.RuneCountInString(strings.TrimSpace(s.Name))
 	if nameLen == 0 || nameLen > MaxTaskNameLen {
 		return fmt.Errorf("%w: name length must be between 1 and %d", ErrInvalidInput, MaxTaskNameLen)
 	}
-	if s.GPUCount <= 0 {
-		return fmt.Errorf("%w: gpu_count must be greater than 0", ErrInvalidInput)
+	if s.GPUCount <= 0 || s.GPUCount > MaxGPUCount {
+		return fmt.Errorf("%w: gpu_count must be between 1 and %d", ErrInvalidInput, MaxGPUCount)
 	}
 	if !s.Priority.IsValid() {
 		return fmt.Errorf("%w: priority must be 0, 1, or 2", ErrInvalidInput)

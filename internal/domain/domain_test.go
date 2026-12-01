@@ -223,6 +223,7 @@ func TestNodeStateAndEffectiveNodeState(t *testing.T) {
 		{name: "admin DOWN overrides CORDONED", admin: ptr(domain.NodeDown), k8s: domain.NodeCordoned, want: domain.NodeDown},
 		{name: "admin READY does not downgrade k8s CORDONED", admin: ptr(domain.NodeReady), k8s: domain.NodeCordoned, want: domain.NodeCordoned},
 		{name: "invalid k8s fails closed to DOWN", admin: nil, k8s: domain.NodeState("BAD"), want: domain.NodeDown},
+		{name: "invalid non-nil admin fails closed to DOWN", admin: ptr(domain.NodeState("BAD")), k8s: domain.NodeReady, want: domain.NodeDown},
 	}
 
 	for _, tc := range tests {
@@ -391,6 +392,49 @@ func TestFormatJobName(t *testing.T) {
 	for _, invalid := range []string{"", "-abc", "abc-", "ABC", "a_b", strings.Repeat("a", 64)} {
 		if domain.IsValidDNS1123Label(invalid) {
 			t.Errorf("expected %q to be invalid RFC 1123 DNS label", invalid)
+		}
+	}
+}
+
+func TestBoundaryHardeningRegressions(t *testing.T) {
+	// Strict 36-char UUID parsing rejects surrounding punctuation accepted by lenient parsers.
+	if _, err := domain.ParseTaskID("!00000000-0000-4000-8000-000000000001?"); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected non-canonical bracketed UUID to fail with ErrInvalidInput, got %v", err)
+	}
+	if _, err := domain.TaskID("").MarshalJSON(); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected empty TaskID.MarshalJSON to fail with ErrInvalidInput, got %v", err)
+	}
+
+	// NodeID canonical trimmed validation and UTF-8 / NUL rejection.
+	if domain.NodeID("  node-a  ").IsValid() {
+		t.Fatal("untrimmed NodeID must not report IsValid() == true")
+	}
+	if _, err := domain.ParseNodeID("node\x00bad"); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected NUL in NodeID to fail with ErrInvalidInput, got %v", err)
+	}
+
+	// NUL byte, invalid UTF-8, and > int32 GPUCount in submission.
+	for _, bad := range []domain.RawSubmissionInput{
+		{Name: "job\x00evil", GPUCount: 1},
+		{Name: "job-\xff\xfe", GPUCount: 1},
+		{Name: "job", GPUCount: 1, Flavor: "a100\x00"},
+		{Name: "job", GPUCount: domain.MaxGPUCount + 1},
+	} {
+		if _, err := domain.ParseSubmissionSpec(bad); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Errorf("ParseSubmissionSpec(%+v) error = %v, want ErrInvalidInput", bad, err)
+		}
+	}
+
+	// Idempotency-Key validation.
+	if key, err := domain.ParseIdempotencyKey(""); err != nil || key != "" {
+		t.Fatalf("empty Idempotency-Key should mean absent, got key=%q err=%v", key, err)
+	}
+	if key, err := domain.ParseIdempotencyKey("  req-123  "); err != nil || key != "req-123" {
+		t.Fatalf("valid Idempotency-Key failed: key=%q err=%v", key, err)
+	}
+	for _, badKey := range []string{"   ", "bad\x00key", strings.Repeat("k", 129)} {
+		if _, err := domain.ParseIdempotencyKey(badKey); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Errorf("ParseIdempotencyKey(%q) error = %v, want ErrInvalidInput", badKey, err)
 		}
 	}
 }

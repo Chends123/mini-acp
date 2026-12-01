@@ -143,6 +143,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Task"
+        "400":
+          description: Invalid task ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Task not found
           content:
@@ -169,6 +175,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Task"
+        "400":
+          description: Invalid task ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Task not found
           content:
@@ -335,22 +347,24 @@ components:
         name:
           type: string
           minLength: 1
-          maxLength: 128
+          pattern: '\S'
+          description: Non-empty task display name (1..128 characters after trimming surrounding whitespace).
         gpu_count:
           type: integer
           minimum: 1
+          maximum: 2147483647
         flavor:
           type: string
-          default: ""
+          description: Optional GPU hardware flavor filter; defaults to "" (any compatible node).
         priority:
           allOf:
             - $ref: "#/components/schemas/Priority"
-          default: 1
+          description: Optional scheduling priority tier; defaults to 1 (Normal).
         run_duration_sec:
           type: integer
           minimum: 1
           maximum: 86400
-          default: 30
+          description: Optional simulated execution duration in seconds; defaults to 30.
 
     Task:
       type: object
@@ -561,6 +575,7 @@ components:
           enum:
             - CORDONED
             - DOWN
+            - null
           nullable: true
         k8s_state:
           $ref: "#/components/schemas/NodeState"

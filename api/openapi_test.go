@@ -45,13 +45,13 @@ func TestOpenAPIContractValid(t *testing.T) {
 			"get":  {"200"},
 		},
 		"/api/v1/tasks/{taskId}": {
-			"get": {"200", "404"},
+			"get": {"200", "400", "404"},
 		},
 		"/api/v1/tasks/{taskId}/complete": {
-			"post": {"200", "404", "409"},
+			"post": {"200", "400", "404", "409"},
 		},
 		"/api/v1/tasks/{taskId}/cancel": {
-			"post": {"200", "404", "409"},
+			"post": {"200", "400", "404", "409"},
 		},
 		"/api/v1/nodes": {
 			"get": {"200"},

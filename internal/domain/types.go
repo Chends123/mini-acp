@@ -5,9 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
+
+func isCleanUTF8Text(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, '\x00')
+}
+
+func hasCanonicalUUIDShape(raw string) bool {
+	return len(raw) == 36 &&
+		raw[8] == '-' &&
+		raw[13] == '-' &&
+		raw[18] == '-' &&
+		raw[23] == '-'
+}
 
 // TaskID is a canonical lowercase UUID string identifying a task.
 type TaskID string
@@ -17,8 +30,11 @@ func NewTaskID() TaskID {
 	return TaskID(uuid.New().String())
 }
 
-// ParseTaskID validates and canonicalizes a raw UUID string into a TaskID.
+// ParseTaskID validates and canonicalizes a standard 36-character UUID string into a TaskID.
 func ParseTaskID(raw string) (TaskID, error) {
+	if !hasCanonicalUUIDShape(raw) {
+		return "", fmt.Errorf("%w: invalid task_id %q", ErrInvalidInput, raw)
+	}
 	u, err := uuid.Parse(raw)
 	if err != nil || u == uuid.Nil {
 		return "", fmt.Errorf("%w: invalid task_id %q", ErrInvalidInput, raw)
@@ -31,10 +47,14 @@ func (id TaskID) String() string {
 	return string(id)
 }
 
-// IsValid reports whether id is a valid non-nil canonical UUID.
+// IsValid reports whether id is a valid non-nil canonical lowercase UUID.
 func (id TaskID) IsValid() bool {
-	u, err := uuid.Parse(string(id))
-	return err == nil && u != uuid.Nil && u.String() == string(id)
+	raw := string(id)
+	if !hasCanonicalUUIDShape(raw) {
+		return false
+	}
+	u, err := uuid.Parse(raw)
+	return err == nil && u != uuid.Nil && u.String() == raw
 }
 
 // UUID parses TaskID into a non-nil uuid.UUID.
@@ -46,9 +66,13 @@ func (id TaskID) UUID() (uuid.UUID, error) {
 	return uuid.MustParse(string(parsed)), nil
 }
 
-// MarshalJSON encodes TaskID as a JSON string.
+// MarshalJSON validates and encodes TaskID as a JSON string.
 func (id TaskID) MarshalJSON() ([]byte, error) {
-	return json.Marshal(string(id))
+	parsed, err := ParseTaskID(string(id))
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(string(parsed))
 }
 
 // UnmarshalJSON parses and validates a JSON string into a canonical TaskID.
@@ -105,8 +129,11 @@ func (id *TaskID) scanString(raw string) error {
 // NodeID uniquely identifies a GPU node in the cluster.
 type NodeID string
 
-// ParseNodeID trims and validates a non-empty NodeID.
+// ParseNodeID trims and validates a non-empty UTF-8 NodeID free of NUL bytes.
 func ParseNodeID(raw string) (NodeID, error) {
+	if !isCleanUTF8Text(raw) {
+		return "", fmt.Errorf("%w: node_id contains invalid UTF-8 or NUL byte", ErrInvalidInput)
+	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: node_id must not be empty", ErrInvalidInput)
@@ -119,9 +146,10 @@ func (n NodeID) String() string {
 	return string(n)
 }
 
-// IsValid reports whether n is non-empty after trimming whitespace.
+// IsValid reports whether n is canonical (trimmed), non-empty, valid UTF-8, and free of NUL bytes.
 func (n NodeID) IsValid() bool {
-	return strings.TrimSpace(string(n)) != ""
+	raw := string(n)
+	return raw != "" && isCleanUTF8Text(raw) && strings.TrimSpace(raw) == raw
 }
 
 // FlavorName identifies a node GPU hardware flavor. An empty flavor matches any node.
@@ -194,14 +222,19 @@ func (s NodeState) Severity() int {
 }
 
 // EffectiveNodeState computes the effective node state as the more severe of admin and k8s.
-// A nil admin state means no administrative override is active. An invalid k8s state fails closed to NodeDown.
+// A nil admin state means no administrative override is active. Any invalid k8s or non-nil admin state fails closed to NodeDown.
 func EffectiveNodeState(admin *NodeState, k8s NodeState) NodeState {
 	effective := k8s
 	if !effective.IsValid() {
 		effective = NodeDown
 	}
-	if admin != nil && admin.IsValid() && admin.Severity() > effective.Severity() {
-		effective = *admin
+	if admin != nil {
+		if !admin.IsValid() {
+			return NodeDown
+		}
+		if admin.Severity() > effective.Severity() {
+			effective = *admin
+		}
 	}
 	return effective
 }

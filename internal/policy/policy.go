@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"time"
 
@@ -80,7 +81,7 @@ type tierKey struct {
 }
 
 func normalizeConfig(cfg Config) Config {
-	if cfg.PriorityStepSec <= 0 {
+	if math.IsNaN(cfg.PriorityStepSec) || math.IsInf(cfg.PriorityStepSec, 0) || cfg.PriorityStepSec <= 0 {
 		cfg.PriorityStepSec = DefaultPriorityStepSec
 	}
 	if cfg.MaxReservedPerTier <= 0 {
@@ -89,16 +90,52 @@ func normalizeConfig(cfg Config) Config {
 	return cfg
 }
 
+func canonicalNodes(raw []NodeSnapshot) ([]NodeSnapshot, map[domain.NodeID]NodeSnapshot) {
+	nodeByID := make(map[domain.NodeID]NodeSnapshot, len(raw))
+	for _, n := range raw {
+		if !n.NodeID.IsValid() || !n.State.IsValid() {
+			continue
+		}
+		if prev, exists := nodeByID[n.NodeID]; exists && !preferDuplicateNode(n, prev) {
+			continue
+		}
+		nodeByID[n.NodeID] = n
+	}
+	nodes := make([]NodeSnapshot, 0, len(nodeByID))
+	for _, n := range nodeByID {
+		nodes = append(nodes, n)
+	}
+	slices.SortFunc(nodes, func(a, b NodeSnapshot) int {
+		return cmp.Compare(a.NodeID, b.NodeID)
+	})
+	return nodes, nodeByID
+}
+
+// preferDuplicateNode provides deterministic order-independent resolution if a malformed snapshot repeats a NodeID.
+func preferDuplicateNode(cand, prev NodeSnapshot) bool {
+	if cand.State.Severity() != prev.State.Severity() {
+		return cand.State.Severity() > prev.State.Severity()
+	}
+	if cand.TotalGPUs != prev.TotalGPUs {
+		return cand.TotalGPUs < prev.TotalGPUs
+	}
+	if cand.FreeGPUs != prev.FreeGPUs {
+		return cand.FreeGPUs < prev.FreeGPUs
+	}
+	return cand.Flavor < prev.Flavor
+}
+
 // ValidateSubmission checks whether a task requesting gpuCount GPUs on flavor can ever be
 // admitted by any known node in inventory (regardless of current READY/CORDONED/DOWN state).
 func ValidateSubmission(gpuCount domain.GPUCount, flavor domain.FlavorName, inventory []NodeSnapshot) error {
-	if gpuCount <= 0 {
-		return fmt.Errorf("%w: gpu_count must be greater than 0", domain.ErrInvalidInput)
+	if gpuCount <= 0 || gpuCount > domain.MaxGPUCount {
+		return fmt.Errorf("%w: gpu_count must be between 1 and %d", domain.ErrInvalidInput, domain.MaxGPUCount)
 	}
 
+	nodes, _ := canonicalNodes(inventory)
 	var maxTotalGPUs domain.GPUCount
 	foundCompatible := false
-	for _, n := range inventory {
+	for _, n := range nodes {
 		if n.TotalGPUs <= 0 || !flavor.Matches(n.Flavor) {
 			continue
 		}
@@ -138,12 +175,41 @@ func Plan(snap ClusterSnapshot, cfg Config) PlanResult {
 	// Step 2: Sort eligible queued tasks by EffectiveScore DESC, CreatedAt ASC, TaskID ASC.
 	state.sortQueuedTasks(snap.Now)
 
-	// Step 3: Single unified score-ordered pass for placement and drain reservation.
 	result := PlanResult{
 		TaskWaitReasons: make(map[domain.TaskID]string),
 	}
+
+	// Step 3a: Placement fixed-point loop in EffectiveScore DESC order.
+	// Whenever fulfilling or auto-unreserving a task releases a node reservation, restart the scan
+	// from index 0 so any higher-scored waiting task gets first claim on newly unlocked GPUs.
+	placed := make(map[domain.TaskID]bool, len(state.tasks))
+	for {
+		releasedReservation := false
+		for _, task := range state.tasks {
+			if placed[task.TaskID] {
+				continue
+			}
+			didPlace, didReleaseRes := state.tryPlaceTask(task, &result)
+			if didPlace {
+				placed[task.TaskID] = true
+				if didReleaseRes {
+					releasedReservation = true
+					break
+				}
+			}
+		}
+		if !releasedReservation {
+			break
+		}
+	}
+
+	// Step 3b: Drain reservation and wait-reason assignment in EffectiveScore DESC order
+	// across all remaining unplaced tasks (ensuring highest-scored waiting tasks claim freed tier slots first).
 	for _, task := range state.tasks {
-		state.planTask(task, &result)
+		if placed[task.TaskID] {
+			continue
+		}
+		state.assignReservationOrWaitReason(task, &result)
 	}
 
 	// Step 4: Emit conflict-free reservation diffs between snap.Reservations and final workingRes.
@@ -164,31 +230,24 @@ type plannerState struct {
 }
 
 func newPlannerState(snap ClusterSnapshot, cfg Config) *plannerState {
-	nodeByID := make(map[domain.NodeID]NodeSnapshot, len(snap.Nodes))
-	workingFree := make(map[domain.NodeID]domain.GPUCount, len(snap.Nodes))
-	for _, n := range snap.Nodes {
-		nodeByID[n.NodeID] = n
+	nodes, nodeByID := canonicalNodes(snap.Nodes)
+	workingFree := make(map[domain.NodeID]domain.GPUCount, len(nodes))
+	for _, n := range nodes {
 		workingFree[n.NodeID] = clampFree(n.FreeGPUs, n.TotalGPUs)
 	}
 
-	nodes := make([]NodeSnapshot, 0, len(nodeByID))
-	for _, n := range nodeByID {
-		nodes = append(nodes, n)
-	}
-	slices.SortFunc(nodes, func(a, b NodeSnapshot) int {
-		return cmp.Compare(a.NodeID, b.NodeID)
-	})
-
 	queuedByID := make(map[domain.TaskID]QueuedTask, len(snap.QueuedTasks))
-	tasks := make([]QueuedTask, 0, len(snap.QueuedTasks))
 	for _, t := range snap.QueuedTasks {
-		if t.GPUCount <= 0 {
+		if !t.TaskID.IsValid() || !t.Priority.IsValid() || t.GPUCount <= 0 || t.GPUCount > domain.MaxGPUCount {
 			continue
 		}
-		if _, dup := queuedByID[t.TaskID]; dup {
+		if prev, dup := queuedByID[t.TaskID]; dup && !preferDuplicateTask(t, prev) {
 			continue
 		}
 		queuedByID[t.TaskID] = t
+	}
+	tasks := make([]QueuedTask, 0, len(queuedByID))
+	for _, t := range queuedByID {
 		tasks = append(tasks, t)
 	}
 
@@ -203,6 +262,19 @@ func newPlannerState(snap ClusterSnapshot, cfg Config) *plannerState {
 		taskRes:      make(map[domain.TaskID]domain.NodeID),
 		tierResCount: make(map[tierKey]int),
 	}
+}
+
+func preferDuplicateTask(cand, prev QueuedTask) bool {
+	if !cand.CreatedAt.Equal(prev.CreatedAt) {
+		return cand.CreatedAt.Before(prev.CreatedAt)
+	}
+	if cand.Priority != prev.Priority {
+		return cand.Priority > prev.Priority
+	}
+	if cand.GPUCount != prev.GPUCount {
+		return cand.GPUCount > prev.GPUCount
+	}
+	return cand.Flavor < prev.Flavor
 }
 
 func (s *plannerState) retainValidReservations(existing map[domain.NodeID]domain.TaskID) {
@@ -252,12 +324,12 @@ func (s *plannerState) sortQueuedTasks(now time.Time) {
 	})
 }
 
-func (s *plannerState) planTask(task QueuedTask, result *PlanResult) {
+func (s *plannerState) tryPlaceTask(task QueuedTask, result *PlanResult) (placed bool, releasedRes bool) {
 	// 1. Reserved node ready.
 	if resNode, hasRes := s.taskRes[task.TaskID]; hasRes && s.workingFree[resNode] >= task.GPUCount {
 		s.placeOnNode(task, resNode, result)
 		s.releaseReservation(task.TaskID, resNode)
-		return
+		return true, true
 	}
 
 	// 2. Immediate fit on any unreserved READY compatible node (including early-fit auto-unreserve).
@@ -265,11 +337,15 @@ func (s *plannerState) planTask(task QueuedTask, result *PlanResult) {
 		s.placeOnNode(task, best.NodeID, result)
 		if resNode, hasRes := s.taskRes[task.TaskID]; hasRes {
 			s.releaseReservation(task.TaskID, resNode)
+			return true, true
 		}
-		return
+		return true, false
 	}
 
-	// 3. Sticky per-tier drain reservation.
+	return false, false
+}
+
+func (s *plannerState) assignReservationOrWaitReason(task QueuedTask, result *PlanResult) {
 	if resNode, hasRes := s.taskRes[task.TaskID]; hasRes {
 		result.TaskWaitReasons[task.TaskID] = WaitReasonDrainingPrefix + string(resNode)
 		return
@@ -373,8 +449,11 @@ func (s *plannerState) finalizeReservationDiffs(
 	toSet := make(map[domain.NodeID]domain.TaskID)
 	var toClear []domain.NodeID
 
-	for nodeID := range existing {
-		if _, stillReserved := s.workingRes[nodeID]; !stillReserved {
+	// Clear every existing node reservation that was either removed OR reassigned to a different task.
+	// Deleting ReservationsToClear first before inserting ReservationsToSet prevents any PostgreSQL
+	// PRIMARY KEY (node_id) or UNIQUE (task_id) conflict even across cyclic multi-node swaps.
+	for nodeID, origTaskID := range existing {
+		if finalTaskID, stillReserved := s.workingRes[nodeID]; !stillReserved || finalTaskID != origTaskID {
 			toClear = append(toClear, nodeID)
 		}
 	}
@@ -388,13 +467,23 @@ func (s *plannerState) finalizeReservationDiffs(
 	return toSet, toClear
 }
 
+func nonNegUint64(v domain.GPUCount) uint64 {
+	if v <= 0 {
+		return 0
+	}
+	return uint64(v)
+}
+
 func isBetterBinpackCandidate(cand, best NodeSnapshot, candFree, bestFree, req domain.GPUCount) bool {
-	candNewUsed := int64(cand.TotalGPUs - candFree + req)
-	bestNewUsed := int64(best.TotalGPUs - bestFree + req)
-	lhs := candNewUsed * int64(best.TotalGPUs)
-	rhs := bestNewUsed * int64(cand.TotalGPUs)
-	if lhs != rhs {
-		return lhs > rhs
+	candNewUsed := nonNegUint64(cand.TotalGPUs - candFree + req)
+	bestNewUsed := nonNegUint64(best.TotalGPUs - bestFree + req)
+	lhsHi, lhsLo := bits.Mul64(candNewUsed, nonNegUint64(best.TotalGPUs))
+	rhsHi, rhsLo := bits.Mul64(bestNewUsed, nonNegUint64(cand.TotalGPUs))
+	if lhsHi != rhsHi {
+		return lhsHi > rhsHi
+	}
+	if lhsLo != rhsLo {
+		return lhsLo > rhsLo
 	}
 	if cand.TotalGPUs != best.TotalGPUs {
 		return cand.TotalGPUs < best.TotalGPUs

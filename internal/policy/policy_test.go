@@ -3,6 +3,7 @@ package policy_test
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -298,15 +299,27 @@ func TestPlanMultiTickZeroStarvationUnderContinuousHighPriorityArrivals(t *testi
 			Reservations: reservations,
 		}, cfg)
 
-		// Apply reservation diffs and assert clear/set disjointness.
+		// Apply reservation diffs in exact Coordinator SQL order (DELETE ReservationsToClear, then INSERT ReservationsToSet)
+		// and assert zero PRIMARY KEY (node_id) or UNIQUE (task_id) conflicts at every step.
 		for _, cleared := range res.ReservationsToClear {
-			if _, alsoSet := res.ReservationsToSet[cleared]; alsoSet {
-				t.Fatalf("tick %d: node %q in both ReservationsToClear and ReservationsToSet", tick, cleared)
+			if _, existed := reservations[cleared]; !existed {
+				t.Fatalf("tick %d: ReservationsToClear listed unreserved node %q", tick, cleared)
 			}
 			delete(reservations, cleared)
 		}
+		usedTasks := make(map[domain.TaskID]domain.NodeID, len(reservations))
+		for nID, tID := range reservations {
+			usedTasks[tID] = nID
+		}
 		for nID, tID := range res.ReservationsToSet {
+			if _, pkConflict := reservations[nID]; pkConflict {
+				t.Fatalf("tick %d: PRIMARY KEY(node_id) conflict inserting %q -> %q without clearing first", tick, nID, tID)
+			}
+			if otherNode, uniqueConflict := usedTasks[tID]; uniqueConflict {
+				t.Fatalf("tick %d: UNIQUE(task_id) conflict inserting %q -> %q while %q still holds %q", tick, nID, tID, otherNode, tID)
+			}
 			reservations[nID] = tID
+			usedTasks[tID] = nID
 		}
 
 		// Apply placements and verify cluster safety invariants on every tick.
@@ -515,8 +528,8 @@ func TestPlanStaleReservationCleanupOnFlavorChangeAndNodeState(t *testing.T) {
 	if len(res.Placements) != 0 {
 		t.Fatalf("expected zero placements on wrong-flavor/cordoned/busy nodes, got %+v", res.Placements)
 	}
-	if !slices.Equal(res.ReservationsToClear, []domain.NodeID{"node-a", "node-c"}) {
-		t.Fatalf("expected ReservationsToClear=[node-a node-c], got %+v", res.ReservationsToClear)
+	if !slices.Equal(res.ReservationsToClear, []domain.NodeID{"node-a", "node-b", "node-c"}) {
+		t.Fatalf("expected ReservationsToClear=[node-a node-b node-c], got %+v", res.ReservationsToClear)
 	}
 	if res.ReservationsToSet["node-b"] != tFlavor {
 		t.Fatalf("expected tFlavor to acquire node-b after stale tGhost dropped, got %+v", res.ReservationsToSet)
@@ -548,8 +561,8 @@ func TestPlanSameTickReservationHandoff(t *testing.T) {
 	if len(res.Placements) != 1 || res.Placements[0].TaskID != t1 || res.Placements[0].NodeID != "node-a" {
 		t.Fatalf("expected t1 placed on node-a, got %+v", res.Placements)
 	}
-	if len(res.ReservationsToClear) != 0 {
-		t.Fatalf("expected empty ReservationsToClear on same-tick handoff, got %+v", res.ReservationsToClear)
+	if !slices.Equal(res.ReservationsToClear, []domain.NodeID{"node-a"}) {
+		t.Fatalf("expected ReservationsToClear=[node-a] on owner reassignment, got %+v", res.ReservationsToClear)
 	}
 	if res.ReservationsToSet["node-a"] != t2 || len(res.ReservationsToSet) != 1 {
 		t.Fatalf("expected ReservationsToSet={node-a: t2}, got %+v", res.ReservationsToSet)
@@ -587,8 +600,8 @@ func TestPlanEdgeCasesClampingAndClockSkew(t *testing.T) {
 	if len(res.Placements) != 1 || res.Placements[0].TaskID != t1 || res.Placements[0].NodeID != "node-b" {
 		t.Fatalf("expected t1 early-fit onto clamped node-b, got %+v", res.Placements)
 	}
-	if !slices.Equal(res.ReservationsToClear, []domain.NodeID{"node-b"}) {
-		t.Fatalf("expected duplicate node-b cleared, got %+v", res.ReservationsToClear)
+	if !slices.Equal(res.ReservationsToClear, []domain.NodeID{"node-a", "node-b"}) {
+		t.Fatalf("expected both reassigned node-a and dropped duplicate node-b in ReservationsToClear, got %+v", res.ReservationsToClear)
 	}
 	if res.ReservationsToSet["node-a"] != t2 {
 		t.Fatalf("expected t2 to inherit drain reservation on node-a, got %+v", res.ReservationsToSet)
@@ -633,4 +646,155 @@ func TestPlanDeterministicTieBreakersAndDefensiveFiltering(t *testing.T) {
 	if res.ReservationsToSet["node-1"] != tC {
 		t.Errorf("expected tC to reserve node-1 by NodeID ASC, got %+v", res.ReservationsToSet)
 	}
+}
+
+func TestAdversarialRegressions(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("no reservation relay starvation of higher-scored waiting task", func(t *testing.T) {
+		highID := mustTaskID(t, 1)
+		low1 := mustTaskID(t, 2)
+		low2 := mustTaskID(t, 3)
+
+		// node-a has 1 free GPU and is reserved by low1; highID already sorts ahead of low1, and low2 arrives behind low1.
+		// Once low1 fulfills its reservation on node-a, highID (NOT low2!) must claim the freed drain reservation slot.
+		res := policy.Plan(policy.ClusterSnapshot{
+			Now: now,
+			Nodes: []policy.NodeSnapshot{
+				{NodeID: "node-a", Flavor: "l4", TotalGPUs: 1, FreeGPUs: 1, State: domain.NodeReady},
+			},
+			QueuedTasks: []policy.QueuedTask{
+				{TaskID: highID, GPUCount: 1, Flavor: "l4", Priority: domain.PriorityHigh, CreatedAt: now},
+				{TaskID: low1, GPUCount: 1, Flavor: "l4", Priority: domain.PriorityLow, CreatedAt: now.Add(-time.Second)},
+				{TaskID: low2, GPUCount: 1, Flavor: "l4", Priority: domain.PriorityLow, CreatedAt: now},
+			},
+			Reservations: map[domain.NodeID]domain.TaskID{"node-a": low1},
+		}, policy.Config{})
+
+		if len(res.Placements) != 1 || res.Placements[0].TaskID != low1 {
+			t.Fatalf("expected low1 to fulfill existing reservation, got %+v", res.Placements)
+		}
+		if res.ReservationsToSet["node-a"] != highID {
+			t.Fatalf("expected highID (highest score) to inherit freed reservation ahead of low2, got %+v", res.ReservationsToSet)
+		}
+	})
+
+	t.Run("no single-tick leftover GPU placement priority inversion after unreserve", func(t *testing.T) {
+		highID := mustTaskID(t, 1)
+		resHolder := mustTaskID(t, 2)
+		lowTail := mustTaskID(t, 3)
+
+		// resHolder (4 GPUs, Normal) reserved node-a (4 GPUs, 2 free), then node-b (4 GPUs, 4 free) appears.
+		// highID (2 GPUs, High) takes 2 GPUs on node-b? Wait: test where resHolder (2 GPUs) reserved node-a (4 GPUs, 4 free):
+		// resHolder places 2 GPUs on node-a and releases node-a's reservation leaving 2 free GPUs on node-a;
+		// highID (2 GPUs, High) MUST get those remaining 2 GPUs on node-a ahead of lowTail (2 GPUs, Low)!
+		res := policy.Plan(policy.ClusterSnapshot{
+			Now: now,
+			Nodes: []policy.NodeSnapshot{
+				{NodeID: "node-a", Flavor: "a100", TotalGPUs: 4, FreeGPUs: 4, State: domain.NodeReady},
+			},
+			QueuedTasks: []policy.QueuedTask{
+				{TaskID: highID, GPUCount: 2, Flavor: "a100", Priority: domain.PriorityHigh, CreatedAt: now},
+				{TaskID: resHolder, GPUCount: 2, Flavor: "a100", Priority: domain.PriorityNormal, CreatedAt: now},
+				{TaskID: lowTail, GPUCount: 2, Flavor: "a100", Priority: domain.PriorityLow, CreatedAt: now},
+			},
+			Reservations: map[domain.NodeID]domain.TaskID{"node-a": resHolder},
+		}, policy.Config{})
+
+		if len(res.Placements) != 2 {
+			t.Fatalf("expected 2 placements, got %+v", res.Placements)
+		}
+		if res.Placements[0].TaskID != resHolder || res.Placements[1].TaskID != highID {
+			t.Fatalf("expected [resHolder, highID] placed without lowTail stealing leftover GPUs, got %+v", res.Placements)
+		}
+	})
+
+	t.Run("cyclic two-node reservation swap emits both nodes in ReservationsToClear", func(t *testing.T) {
+		t1 := mustTaskID(t, 1)
+		t2 := mustTaskID(t, 2)
+
+		// Previously node-a was reserved for t1 (wants f1) and node-b for t2 (wants f2); flavors swapped while busy.
+		res := policy.Plan(policy.ClusterSnapshot{
+			Now: now,
+			Nodes: []policy.NodeSnapshot{
+				{NodeID: "node-a", Flavor: "f2", TotalGPUs: 4, FreeGPUs: 0, State: domain.NodeReady},
+				{NodeID: "node-b", Flavor: "f1", TotalGPUs: 4, FreeGPUs: 0, State: domain.NodeReady},
+			},
+			QueuedTasks: []policy.QueuedTask{
+				{TaskID: t1, GPUCount: 4, Flavor: "f1", Priority: domain.PriorityHigh, CreatedAt: now},
+				{TaskID: t2, GPUCount: 4, Flavor: "f2", Priority: domain.PriorityNormal, CreatedAt: now},
+			},
+			Reservations: map[domain.NodeID]domain.TaskID{
+				"node-a": t1,
+				"node-b": t2,
+			},
+		}, policy.Config{})
+
+		if !slices.Equal(res.ReservationsToClear, []domain.NodeID{"node-a", "node-b"}) {
+			t.Fatalf("expected ReservationsToClear=[node-a node-b] to prevent UNIQUE(task_id) conflict, got %+v", res.ReservationsToClear)
+		}
+		if res.ReservationsToSet["node-a"] != t2 || res.ReservationsToSet["node-b"] != t1 {
+			t.Fatalf("expected swapped ReservationsToSet, got %+v", res.ReservationsToSet)
+		}
+	})
+
+	t.Run("NaN and Inf PriorityStepSec fall back to default and large GPU counts never overflow binpack", func(t *testing.T) {
+		tLow := mustTaskID(t, 1)
+		tHigh := mustTaskID(t, 2)
+
+		for _, badStep := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			res := policy.Plan(policy.ClusterSnapshot{
+				Now: now,
+				Nodes: []policy.NodeSnapshot{
+					{NodeID: "node-a", Flavor: "a100", TotalGPUs: 4, FreeGPUs: 4, State: domain.NodeReady},
+				},
+				QueuedTasks: []policy.QueuedTask{
+					{TaskID: tLow, GPUCount: 4, Flavor: "a100", Priority: domain.PriorityLow, CreatedAt: now},
+					{TaskID: tHigh, GPUCount: 4, Flavor: "a100", Priority: domain.PriorityHigh, CreatedAt: now},
+				},
+			}, policy.Config{PriorityStepSec: badStep})
+
+			if len(res.Placements) != 1 || res.Placements[0].TaskID != tHigh {
+				t.Fatalf("badStep=%v failed to prioritize tHigh: %+v", badStep, res.Placements)
+			}
+		}
+
+		// Large int32 MaxGPUCount binpack comparison without overflow.
+		resBig := policy.Plan(policy.ClusterSnapshot{
+			Now: now,
+			Nodes: []policy.NodeSnapshot{
+				{NodeID: "node-half", Flavor: "h100", TotalGPUs: domain.MaxGPUCount, FreeGPUs: domain.MaxGPUCount, State: domain.NodeReady},
+				{NodeID: "node-full", Flavor: "h100", TotalGPUs: 2_000_000_000, FreeGPUs: 1_000_000_000, State: domain.NodeReady},
+			},
+			QueuedTasks: []policy.QueuedTask{
+				{TaskID: tHigh, GPUCount: 1_000_000_000, Flavor: "h100", Priority: domain.PriorityHigh, CreatedAt: now},
+			},
+		}, policy.Config{})
+		if len(resBig.Placements) != 1 || resBig.Placements[0].NodeID != "node-full" {
+			t.Fatalf("expected 100%%-full node-full selected without overflow, got %+v", resBig.Placements)
+		}
+	})
+
+	t.Run("duplicate NodeID and TaskID slices are order-invariant and match ValidateSubmission", func(t *testing.T) {
+		t1 := mustTaskID(t, 1)
+		nDown := policy.NodeSnapshot{NodeID: "node-dup", Flavor: "a100", TotalGPUs: 4, FreeGPUs: 4, State: domain.NodeDown}
+		nReady := policy.NodeSnapshot{NodeID: "node-dup", Flavor: "a100", TotalGPUs: 8, FreeGPUs: 8, State: domain.NodeReady}
+
+		if err := policy.ValidateSubmission(8, "a100", []policy.NodeSnapshot{nDown, nReady}); err == nil {
+			t.Fatal("expected conservative canonicalNodes to prefer higher-severity DOWN duplicate and reject 8 GPUs")
+		}
+		r1 := policy.Plan(policy.ClusterSnapshot{
+			Now:         now,
+			Nodes:       []policy.NodeSnapshot{nDown, nReady},
+			QueuedTasks: []policy.QueuedTask{{TaskID: t1, GPUCount: 2, Flavor: "a100", Priority: domain.PriorityNormal, CreatedAt: now}},
+		}, policy.Config{})
+		r2 := policy.Plan(policy.ClusterSnapshot{
+			Now:         now,
+			Nodes:       []policy.NodeSnapshot{nReady, nDown},
+			QueuedTasks: []policy.QueuedTask{{TaskID: t1, GPUCount: 2, Flavor: "a100", Priority: domain.PriorityNormal, CreatedAt: now}},
+		}, policy.Config{})
+		if r1.TaskWaitReasons[t1] != r2.TaskWaitReasons[t1] {
+			t.Fatalf("order-dependent duplicate NodeID behavior: %+v vs %+v", r1, r2)
+		}
+	})
 }
