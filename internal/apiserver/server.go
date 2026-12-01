@@ -78,7 +78,7 @@ func NewHandler(coord *coordinator.Coordinator, reg *metrics.Registry, opts Opti
 	r.Use(corsMiddleware(normOpts.AllowedOrigin))
 
 	r.NotFound(handleNotFound)
-	r.MethodNotAllowed(handleMethodNotAllowed)
+	r.MethodNotAllowed(newMethodNotAllowedHandler(r, true))
 
 	r.Get("/healthz", handleHealthz)
 	r.Get("/readyz", s.handleReadyz)
@@ -108,7 +108,7 @@ func NewProbeHandler(readiness func(context.Context) error, reg *metrics.Registr
 	r.Use(recoverMiddleware(logger))
 
 	r.NotFound(handleNotFound)
-	r.MethodNotAllowed(handleMethodNotAllowed)
+	r.MethodNotAllowed(newMethodNotAllowedHandler(r, false))
 
 	r.Get("/healthz", handleHealthz)
 	r.Get("/readyz", func(w http.ResponseWriter, req *http.Request) {

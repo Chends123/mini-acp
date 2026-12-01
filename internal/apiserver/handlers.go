@@ -7,12 +7,22 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Chends123/mini-acp/internal/coordinator"
 	"github.com/Chends123/mini-acp/internal/domain"
 )
+
+var probeCandidateMethods = []string{
+	http.MethodGet,
+	http.MethodHead,
+	http.MethodPost,
+	http.MethodPut,
+	http.MethodPatch,
+	http.MethodDelete,
+}
 
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, HealthResponse{Status: "ok"})
@@ -22,8 +32,46 @@ func handleNotFound(w http.ResponseWriter, _ *http.Request) {
 	writeError(w, http.StatusNotFound, "NOT_FOUND", "route not found")
 }
 
-func handleMethodNotAllowed(w http.ResponseWriter, _ *http.Request) {
-	writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+func newMethodNotAllowedHandler(router chi.Routes, allowCORSOptions bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		routePath := r.URL.RawPath
+		if routePath == "" {
+			routePath = r.URL.Path
+		}
+
+		var (
+			allowed        []string
+			matchedPattern string
+		)
+		for _, m := range probeCandidateMethods {
+			tctx := chi.NewRouteContext()
+			if router.Match(tctx, m, routePath) {
+				allowed = append(allowed, m)
+				if matchedPattern == "" {
+					matchedPattern = tctx.RoutePattern()
+				}
+			}
+		}
+
+		if matchedPattern != "" {
+			if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.RoutePattern() == "" {
+				rctx.RoutePatterns = append(rctx.RoutePatterns, matchedPattern)
+			}
+		}
+
+		if allowCORSOptions && len(allowed) > 0 {
+			allowed = append(allowed, http.MethodOptions)
+		}
+		if len(allowed) > 0 {
+			w.Header().Set("Allow", strings.Join(allowed, ", "))
+		}
+
+		if allowCORSOptions && r.Method == http.MethodOptions && len(allowed) > 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
+	}
 }
 
 func (s *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +94,7 @@ func (s *server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req createTaskRequest
-	if err := decodeStrictJSON(w, r, s.opts.MaxBodyBytes, &req); err != nil {
+	if err := decodeStrictJSON(w, r, s.opts.MaxBodyBytes, createTaskAllowedKeys, &req); err != nil {
 		s.writeDomainError(w, err)
 		return
 	}
@@ -116,7 +164,12 @@ func (s *server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	taskID, err := domain.ParseTaskID(chi.URLParam(r, "taskId"))
+	rawTaskID, err := pathParam(r, "taskId")
+	if err != nil {
+		s.writeDomainError(w, err)
+		return
+	}
+	taskID, err := domain.ParseTaskID(rawTaskID)
 	if err != nil {
 		s.writeDomainError(w, err)
 		return
@@ -135,7 +188,12 @@ func (s *server) handleCompleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	taskID, err := domain.ParseTaskID(chi.URLParam(r, "taskId"))
+	rawTaskID, err := pathParam(r, "taskId")
+	if err != nil {
+		s.writeDomainError(w, err)
+		return
+	}
+	taskID, err := domain.ParseTaskID(rawTaskID)
 	if err != nil {
 		s.writeDomainError(w, err)
 		return
@@ -154,7 +212,12 @@ func (s *server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	taskID, err := domain.ParseTaskID(chi.URLParam(r, "taskId"))
+	rawTaskID, err := pathParam(r, "taskId")
+	if err != nil {
+		s.writeDomainError(w, err)
+		return
+	}
+	taskID, err := domain.ParseTaskID(rawTaskID)
 	if err != nil {
 		s.writeDomainError(w, err)
 		return
@@ -202,14 +265,10 @@ func (s *server) handleUpdateNodeState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawNodeID := chi.URLParam(r, "nodeId")
-	if r.URL.RawPath != "" {
-		unescaped, err := url.PathUnescape(rawNodeID)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "invalid URL-encoded nodeId")
-			return
-		}
-		rawNodeID = unescaped
+	rawNodeID, err := pathParam(r, "nodeId")
+	if err != nil {
+		s.writeDomainError(w, err)
+		return
 	}
 
 	nodeID, err := domain.ParseNodeID(rawNodeID)
@@ -219,7 +278,7 @@ func (s *server) handleUpdateNodeState(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req updateNodeStateRequest
-	if err := decodeStrictJSON(w, r, s.opts.MaxBodyBytes, &req); err != nil {
+	if err := decodeStrictJSON(w, r, s.opts.MaxBodyBytes, updateNodeStateAllowedKeys, &req); err != nil {
 		s.writeDomainError(w, err)
 		return
 	}
@@ -248,10 +307,26 @@ func (s *server) requireCoordinator(w http.ResponseWriter) bool {
 	return true
 }
 
+func pathParam(r *http.Request, key string) (string, error) {
+	raw := chi.URLParam(r, key)
+	if r.URL.RawPath != "" {
+		unescaped, err := url.PathUnescape(raw)
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid URL-encoded %s", domain.ErrInvalidInput, key)
+		}
+		return unescaped, nil
+	}
+	return raw, nil
+}
+
 func (s *server) writeDomainError(w http.ResponseWriter, err error) {
 	var maxBytesErr *http.MaxBytesError
 	if errors.As(err, &maxBytesErr) {
 		writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds size limit")
+		return
+	}
+	if errors.Is(err, errUnsupportedMediaType) {
+		writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", err.Error())
 		return
 	}
 

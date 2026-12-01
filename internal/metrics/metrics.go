@@ -24,6 +24,9 @@ const (
 	// UnmatchedRouteLabel is the bounded route label used for requests that do not match a router pattern.
 	UnmatchedRouteLabel = "unmatched"
 
+	// OtherHTTPMethodLabel is the bounded method label used for unrecognized HTTP methods.
+	OtherHTTPMethodLabel = "OTHER"
+
 	scheduleOutcomePlaced = "placed"
 	scheduleOutcomeIdle   = "idle"
 	scheduleOutcomeError  = "error"
@@ -76,6 +79,7 @@ type Registry struct {
 	scheduleDurationSec     prometheus.Histogram
 
 	reconcileTotal       *prometheus.CounterVec
+	reconcileErrorsTotal *prometheus.CounterVec
 	reconcileDurationSec *prometheus.HistogramVec
 }
 
@@ -127,6 +131,10 @@ func NewRegistry(coord *coordinator.Coordinator, opts ...Option) *Registry {
 			Name: "miniacp_reconcile_total",
 			Help: "Total Kubernetes bridge reconciliation executions by component and outcome.",
 		}, []string{"component", "outcome"}),
+		reconcileErrorsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "miniacp_reconcile_errors_total",
+			Help: "Total failed Kubernetes bridge reconciliation executions by component.",
+		}, []string{"component"}),
 		reconcileDurationSec: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "miniacp_reconcile_duration_seconds",
 			Help:    "Latency in seconds of Kubernetes bridge reconciliation executions by component.",
@@ -152,6 +160,7 @@ func NewRegistry(coord *coordinator.Coordinator, opts ...Option) *Registry {
 		r.schedulePlacementsTotal,
 		r.scheduleDurationSec,
 		r.reconcileTotal,
+		r.reconcileErrorsTotal,
 		r.reconcileDurationSec,
 	)
 
@@ -174,12 +183,12 @@ func (r *Registry) PrometheusRegistry() *prometheus.Registry {
 	return r.reg
 }
 
-// ObserveHTTP records HTTP request count and duration using a bounded Chi route pattern.
+// ObserveHTTP records HTTP request count and duration using bounded HTTP method and Chi route labels.
 func (r *Registry) ObserveHTTP(method, routePattern string, statusCode int, duration time.Duration) {
 	if r == nil {
 		return
 	}
-	method = normalizeLabel(method, "UNKNOWN")
+	method = normalizeHTTPMethod(method)
 	route := normalizeRoutePattern(routePattern)
 	status := strconv.Itoa(statusCode)
 
@@ -210,9 +219,11 @@ func (r *Registry) OnReconcile(component string, duration time.Duration, err err
 		return
 	}
 	comp := normalizeLabel(component, "unknown")
+	errCounter := r.reconcileErrorsTotal.WithLabelValues(comp)
 	outcome := reconcileOutcomeSuccess
 	if err != nil {
 		outcome = reconcileOutcomeError
+		errCounter.Inc()
 	}
 	r.reconcileTotal.WithLabelValues(comp, outcome).Inc()
 	r.reconcileDurationSec.WithLabelValues(comp).Observe(nonNegSeconds(duration))
@@ -310,6 +321,27 @@ func (c *clusterSnapshotCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(c.tasksByStatusDesc, prometheus.GaugeValue, float64(summary.FailedTasks), string(domain.TaskFailed))
 
 	ch <- prometheus.MustNewConstMetric(c.scrapeErrorsDesc, prometheus.CounterValue, float64(c.scrapeErrors.Load()))
+}
+
+func normalizeHTTPMethod(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case http.MethodGet:
+		return http.MethodGet
+	case http.MethodHead:
+		return http.MethodHead
+	case http.MethodPost:
+		return http.MethodPost
+	case http.MethodPut:
+		return http.MethodPut
+	case http.MethodPatch:
+		return http.MethodPatch
+	case http.MethodDelete:
+		return http.MethodDelete
+	case http.MethodOptions:
+		return http.MethodOptions
+	default:
+		return OtherHTTPMethodLabel
+	}
 }
 
 func normalizeRoutePattern(pattern string) string {

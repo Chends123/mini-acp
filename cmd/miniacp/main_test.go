@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +64,23 @@ func TestSubcommandsRequireDatabaseURLAndValidateEnv(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ENABLE_LEADER_ELECTION") {
 		t.Fatalf("expected ENABLE_LEADER_ELECTION parse error, got %v", err)
 	}
+	t.Setenv("ENABLE_LEADER_ELECTION", "")
+
+	// Non-finite --priority-step-sec (NaN / +Inf) on scheduler must be rejected cleanly.
+	for _, badVal := range []string{"NaN", "+Inf", "-Inf", "0", "-5"} {
+		cmd = newRootCmd()
+		cmd.SetArgs([]string{"scheduler", "--database-url", "postgres://localhost/test", "--poll-interval", "100ms", "--priority-step-sec", badVal})
+		if err := cmd.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "--priority-step-sec") {
+			t.Fatalf("expected --priority-step-sec error for %q, got %v", badVal, err)
+		}
+	}
+
+	// Non-positive --max-reserved-per-tier on controller-manager must be rejected cleanly.
+	cmd = newRootCmd()
+	cmd.SetArgs([]string{"controller-manager", "--database-url", "postgres://localhost/test", "--max-reserved-per-tier", "0"})
+	if err := cmd.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "--max-reserved-per-tier") {
+		t.Fatalf("expected --max-reserved-per-tier error, got %v", err)
+	}
 }
 
 func TestResolveHelpersPrecedence(t *testing.T) {
@@ -99,11 +118,47 @@ func TestResolveHelpersPrecedence(t *testing.T) {
 	}
 }
 
-func TestBuildKubeConfigErrors(t *testing.T) {
+func TestBuildKubeConfigErrorsAndPathList(t *testing.T) {
 	t.Parallel()
 
 	if _, err := buildKubeConfig("/nonexistent/path/to/kubeconfig"); err == nil {
 		t.Fatalf("expected error for missing kubeconfig file")
+	}
+
+	dir := t.TempDir()
+	kc1 := filepath.Join(dir, "kc1.yaml")
+	kc2 := filepath.Join(dir, "kc2.yaml")
+	minimalKubeconfig := `apiVersion: v1
+kind: Config
+clusters:
+- name: kwok
+  cluster:
+    server: https://127.0.0.1:6443
+contexts:
+- name: kwok
+  context:
+    cluster: kwok
+    user: kwok
+current-context: kwok
+users:
+- name: kwok
+  user:
+    token: test-token
+`
+	if err := os.WriteFile(kc1, []byte(minimalKubeconfig), 0o600); err != nil {
+		t.Fatalf("write kc1: %v", err)
+	}
+	if err := os.WriteFile(kc2, []byte("apiVersion: v1\nkind: Config\n"), 0o600); err != nil {
+		t.Fatalf("write kc2: %v", err)
+	}
+
+	listVal := kc1 + string(filepath.ListSeparator) + kc2
+	restCfg, err := buildKubeConfig(listVal)
+	if err != nil {
+		t.Fatalf("expected colon-separated kubeconfig list to load cleanly, got %v", err)
+	}
+	if restCfg.Host != "https://127.0.0.1:6443" {
+		t.Fatalf("expected server https://127.0.0.1:6443, got %q", restCfg.Host)
 	}
 }
 

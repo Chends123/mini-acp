@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -44,8 +45,8 @@ func newSchedulerCmd() *cobra.Command {
 			if databaseURL == "" {
 				return fmt.Errorf("--database-url or DATABASE_URL is required")
 			}
-			if priorityStepSec <= 0 {
-				return fmt.Errorf("--priority-step-sec must be > 0")
+			if math.IsNaN(priorityStepSec) || math.IsInf(priorityStepSec, 0) || priorityStepSec <= 0 {
+				return fmt.Errorf("--priority-step-sec must be a finite number > 0")
 			}
 			if maxReservedPerTier <= 0 {
 				return fmt.Errorf("--max-reserved-per-tier must be > 0")

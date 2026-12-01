@@ -67,6 +67,8 @@ func TestRegistryIsolatedAndLiveSnapshotMetrics(t *testing.T) {
 
 	reg1.ObserveHTTP("GET", "/api/v1/tasks/{taskId}", http.StatusOK, 25*time.Millisecond)
 	reg1.ObserveHTTP("GET", "", http.StatusNotFound, 5*time.Millisecond)
+	reg1.ObserveHTTP("PROPFIND", "/api/v1/tasks", http.StatusMethodNotAllowed, 2*time.Millisecond)
+	reg1.ObserveHTTP("FUZZMETHOD01", "", http.StatusMethodNotAllowed, 1*time.Millisecond)
 	reg1.ObserveScheduleRun(2, 12*time.Millisecond, nil)
 	reg1.ObserveScheduleRun(0, 3*time.Millisecond, nil)
 	reg1.ObserveScheduleRun(0, 4*time.Millisecond, errors.New("lock timeout"))
@@ -92,6 +94,8 @@ func TestRegistryIsolatedAndLiveSnapshotMetrics(t *testing.T) {
 
 	assertCounter(t, mfs1, "miniacp_http_requests_total", map[string]string{"method": "GET", "route": "/api/v1/tasks/{taskId}", "status": "200"}, 1)
 	assertCounter(t, mfs1, "miniacp_http_requests_total", map[string]string{"method": "GET", "route": metrics.UnmatchedRouteLabel, "status": "404"}, 1)
+	assertCounter(t, mfs1, "miniacp_http_requests_total", map[string]string{"method": metrics.OtherHTTPMethodLabel, "route": "/api/v1/tasks", "status": "405"}, 1)
+	assertCounter(t, mfs1, "miniacp_http_requests_total", map[string]string{"method": metrics.OtherHTTPMethodLabel, "route": metrics.UnmatchedRouteLabel, "status": "405"}, 1)
 	assertHistogramCount(t, mfs1, "miniacp_http_request_duration_seconds", map[string]string{"method": "GET", "route": "/api/v1/tasks/{taskId}"}, 1)
 
 	assertCounter(t, mfs1, "miniacp_schedule_runs_total", map[string]string{"outcome": "placed"}, 1)
@@ -102,6 +106,8 @@ func TestRegistryIsolatedAndLiveSnapshotMetrics(t *testing.T) {
 
 	assertCounter(t, mfs1, "miniacp_reconcile_total", map[string]string{"component": "reconcile_all", "outcome": "success"}, 1)
 	assertCounter(t, mfs1, "miniacp_reconcile_total", map[string]string{"component": "sync_node", "outcome": "error"}, 1)
+	assertCounter(t, mfs1, "miniacp_reconcile_errors_total", map[string]string{"component": "reconcile_all"}, 0)
+	assertCounter(t, mfs1, "miniacp_reconcile_errors_total", map[string]string{"component": "sync_node"}, 1)
 	assertHistogramCount(t, mfs1, "miniacp_reconcile_duration_seconds", map[string]string{"component": "reconcile_all"}, 1)
 
 	// Verify reg2 did not see reg1's operational metrics.

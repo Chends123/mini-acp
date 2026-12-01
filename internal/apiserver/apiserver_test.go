@@ -134,11 +134,44 @@ func TestCreateTaskValidationAndIdempotency(t *testing.T) {
 		{"invalid priority", `{"name":"x","gpu_count":1,"priority":3}`},
 		{"invalid run_duration_sec", `{"name":"x","gpu_count":1,"run_duration_sec":0}`},
 		{"whitespace name", `{"name":"   ","gpu_count":1}`},
+		{"uppercase keys", `{"NAME":"x","GPU_COUNT":1}`},
+		{"mixedcase optional key", `{"name":"x","gpu_count":1,"PRIORITY":2}`},
+		{"duplicate key", `{"name":"first","name":"second","gpu_count":1}`},
+		{"duplicate null then valid key", `{"name":"x","gpu_count":1,"priority":null,"priority":2}`},
 	}
 	for _, tc := range badPayloads {
 		t.Run("bad_payload_"+tc.name, func(t *testing.T) {
-			r := doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/tasks", tc.body, nil)
+			r := doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/tasks", tc.body, map[string]string{
+				"Content-Type": "application/json",
+			})
 			assertErrorResponse(t, r, http.StatusBadRequest, "INVALID_INPUT")
+		})
+	}
+
+	// 5b. Unsupported or missing Content-Type -> 415 UNSUPPORTED_MEDIA_TYPE.
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"missing_content_type", nil},
+		{"text_plain", map[string]string{"Content-Type": "text/plain"}},
+		{"form_urlencoded", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}},
+	} {
+		t.Run("bad_media_type_"+tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/tasks", strings.NewReader(`{"name":"x","gpu_count":1}`))
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			rawResp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatalf("do request: %v", err)
+			}
+			defer func() { _ = rawResp.Body.Close() }()
+			r := captureResponse(t, rawResp)
+			assertErrorResponse(t, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
 		})
 	}
 
@@ -170,10 +203,23 @@ func TestCreateTaskValidationAndIdempotency(t *testing.T) {
 		})
 	}
 
-	// 7. Oversized body (> 64 KiB) -> 413 Payload Too Large.
+	// 7. Oversized body (> 64 KiB) -> 413 Payload Too Large with Connection: close.
 	bigBody := `{"name":"` + strings.Repeat("a", 70*1024) + `","gpu_count":1}`
-	res = doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/tasks", bigBody, nil)
+	bigReq, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/tasks", strings.NewReader(bigBody))
+	if err != nil {
+		t.Fatalf("new big request: %v", err)
+	}
+	bigReq.Header.Set("Content-Type", "application/json")
+	bigRawResp, err := ts.Client().Do(bigReq)
+	if err != nil {
+		t.Fatalf("do big request: %v", err)
+	}
+	defer func() { _ = bigRawResp.Body.Close() }()
+	res = captureResponse(t, bigRawResp)
 	assertErrorResponse(t, res, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE")
+	if !bigRawResp.Close && !strings.EqualFold(res.header.Get("Connection"), "close") {
+		t.Fatalf("expected HTTP/1.1 server to signal Connection: close on 413, got Close=%v Connection=%q", bigRawResp.Close, res.header.Get("Connection"))
+	}
 
 	// 8. Inadmissible GPU count (8 > max single node 4) -> 422.
 	res = doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/tasks", `{"name":"too-big","gpu_count":8}`, nil)
@@ -282,14 +328,19 @@ func TestTaskLifecycleAndNodeAdminEndpoints(t *testing.T) {
 		t.Fatalf("expected RUNNING detail with 1 attempt, got %+v", detail)
 	}
 
-	res = doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/tasks/"+task.TaskID.String()+"/complete", "", nil)
+	// Percent-encoded taskId (%2D for '-') must unescape cleanly on GET, /complete, and /cancel.
+	encodedID := strings.Replace(task.TaskID.String(), "-", "%2D", 1)
+	res = doRequest(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/tasks/"+encodedID, "", nil)
+	assertStatus(t, res, http.StatusOK)
+
+	res = doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/tasks/"+encodedID+"/complete", "", nil)
 	assertStatus(t, res, http.StatusOK)
 	mustUnmarshal(t, res.body, &task)
 	if task.Status != domain.TaskCompleted {
 		t.Fatalf("expected COMPLETED, got %s", task.Status)
 	}
 
-	res = doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/tasks/"+task.TaskID.String()+"/cancel", "", nil)
+	res = doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/tasks/"+encodedID+"/cancel", "", nil)
 	assertErrorResponse(t, res, http.StatusConflict, "STATE_CONFLICT")
 
 	// GET /api/v1/nodes and /api/v1/cluster/summary.
@@ -336,6 +387,8 @@ func TestTaskLifecycleAndNodeAdminEndpoints(t *testing.T) {
 		{"missing state", "node-a", `{}`, http.StatusBadRequest, "INVALID_INPUT"},
 		{"invalid state", "node-a", `{"state":"INVALID"}`, http.StatusBadRequest, "INVALID_INPUT"},
 		{"unknown field", "node-a", `{"state":"DOWN","extra":1}`, http.StatusBadRequest, "INVALID_INPUT"},
+		{"uppercase state key", "node-a", `{"STATE":"DOWN"}`, http.StatusBadRequest, "INVALID_INPUT"},
+		{"duplicate state key", "node-a", `{"state":"READY","state":"DOWN"}`, http.StatusBadRequest, "INVALID_INPUT"},
 		{"whitespace nodeId", "%20%20", `{"state":"DOWN"}`, http.StatusBadRequest, "INVALID_INPUT"},
 		{"missing node", "node-missing", `{"state":"DOWN"}`, http.StatusNotFound, "NOT_FOUND"},
 	} {
@@ -354,7 +407,7 @@ func TestProbesCORSBoundedMetricsAndOutageIsolation(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	// CORS preflight OPTIONS -> 204 with allowed methods and headers.
+	// CORS preflight OPTIONS on registered route -> 204 with Allow + CORS headers and matched route label.
 	res := doRequest(t, ts.Client(), http.MethodOptions, ts.URL+"/api/v1/tasks", "", nil)
 	assertStatus(t, res, http.StatusNoContent)
 	if got := res.header.Get("Access-Control-Allow-Origin"); got != "*" {
@@ -366,6 +419,22 @@ func TestProbesCORSBoundedMetricsAndOutageIsolation(t *testing.T) {
 	if got := res.header.Get("Access-Control-Allow-Headers"); !strings.Contains(got, "Idempotency-Key") {
 		t.Fatalf("expected Idempotency-Key in Access-Control-Allow-Headers, got %q", got)
 	}
+	if got := res.header.Get("Allow"); got != "GET, POST, OPTIONS" {
+		t.Fatalf("expected Allow header 'GET, POST, OPTIONS', got %q", got)
+	}
+
+	// OPTIONS on nonexistent path -> 404 NOT_FOUND; disallowed methods -> 405 with Allow and bounded method label.
+	res = doRequest(t, ts.Client(), http.MethodOptions, ts.URL+"/does/not/exist", "", nil)
+	assertErrorResponse(t, res, http.StatusNotFound, "NOT_FOUND")
+
+	res = doRequest(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/tasks/"+domain.NewTaskID().String(), "", nil)
+	assertErrorResponse(t, res, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+	if got := res.header.Get("Allow"); got != "GET, OPTIONS" {
+		t.Fatalf("expected Allow header 'GET, OPTIONS' on 405, got %q", got)
+	}
+
+	res = doRequest(t, ts.Client(), "PROPFIND", ts.URL+"/healthz", "", nil)
+	assertErrorResponse(t, res, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 
 	// Healthy probes.
 	res = doRequest(t, ts.Client(), http.MethodGet, ts.URL+"/healthz", "", nil)
@@ -395,6 +464,9 @@ func TestProbesCORSBoundedMetricsAndOutageIsolation(t *testing.T) {
 		`miniacp_nodes_by_state{state="READY"} 2`,
 		`miniacp_http_requests_total{method="GET",route="/api/v1/tasks/{taskId}",status="404"} 2`,
 		`miniacp_http_requests_total{method="GET",route="unmatched",status="404"} 1`,
+		`miniacp_http_requests_total{method="OPTIONS",route="/api/v1/tasks",status="204"} 1`,
+		`miniacp_http_requests_total{method="DELETE",route="/api/v1/tasks/{taskId}",status="405"} 1`,
+		`miniacp_http_requests_total{method="OTHER",route="/healthz",status="405"} 1`,
 		"miniacp_metrics_scrape_errors_total 0",
 	} {
 		if !strings.Contains(metricsText, want) {
@@ -462,9 +534,12 @@ func TestProbeHandler(t *testing.T) {
 	res = doRequest(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/tasks", "", nil)
 	assertErrorResponse(t, res, http.StatusNotFound, "NOT_FOUND")
 
-	// Method not allowed returns 405 JSON ErrorResponse.
+	// Method not allowed returns 405 JSON ErrorResponse with Allow: GET.
 	res = doRequest(t, ts.Client(), http.MethodPost, ts.URL+"/healthz", "", nil)
 	assertErrorResponse(t, res, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+	if got := res.header.Get("Allow"); got != "GET" {
+		t.Fatalf("expected Allow: GET on probe 405, got %q", got)
+	}
 
 	// Nil coordinator on NewHandler degrades safely: /healthz=200, /readyz=503, API=503.
 	nilTS := httptest.NewServer(apiserver.NewHandler(nil, nil, apiserver.Options{}))

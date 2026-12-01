@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,6 +16,7 @@ import (
 	"github.com/Chends123/mini-acp/internal/coordinator"
 	"github.com/Chends123/mini-acp/internal/k8sbridge"
 	"github.com/Chends123/mini-acp/internal/metrics"
+	"github.com/Chends123/mini-acp/internal/policy"
 	"github.com/Chends123/mini-acp/internal/runtime"
 )
 
@@ -32,6 +34,7 @@ func newControllerManagerCmd() *cobra.Command {
 		leaseName            string
 		enableLeaderElection bool
 		reconcileInterval    time.Duration
+		maxReservedPerTier   int
 	)
 
 	cmd := &cobra.Command{
@@ -51,12 +54,18 @@ func newControllerManagerCmd() *cobra.Command {
 			if reconcileInterval, err = resolveDuration(cmd, "reconcile-interval", "RECONCILE_INTERVAL", reconcileInterval); err != nil {
 				return err
 			}
+			if maxReservedPerTier, err = resolveInt(cmd, "max-reserved-per-tier", "MAX_RESERVED_PER_TIER", maxReservedPerTier); err != nil {
+				return err
+			}
 
 			if databaseURL == "" {
 				return fmt.Errorf("--database-url or DATABASE_URL is required")
 			}
 			if reconcileInterval <= 0 {
 				return fmt.Errorf("--reconcile-interval must be > 0")
+			}
+			if maxReservedPerTier <= 0 {
+				return fmt.Errorf("--max-reserved-per-tier must be > 0")
 			}
 
 			restCfg, err := buildKubeConfig(kubeconfig)
@@ -71,7 +80,11 @@ func newControllerManagerCmd() *cobra.Command {
 			logger := slog.Default().With("component", "controller-manager")
 			ctx := cmd.Context()
 
-			coord, pool, err := runtime.OpenCoordinator(ctx, databaseURL, coordinator.Config{})
+			coord, pool, err := runtime.OpenCoordinator(ctx, databaseURL, coordinator.Config{
+				Policy: policy.Config{
+					MaxReservedPerTier: maxReservedPerTier,
+				},
+			})
 			if err != nil {
 				return err
 			}
@@ -106,12 +119,23 @@ func newControllerManagerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&leaseName, "lease-name", k8sbridge.DefaultLeaseName, "Leader-election Lease name (env: LEASE_NAME)")
 	cmd.Flags().BoolVar(&enableLeaderElection, "enable-leader-election", true, "Enable Kubernetes Lease leader election (env: ENABLE_LEADER_ELECTION)")
 	cmd.Flags().DurationVar(&reconcileInterval, "reconcile-interval", k8sbridge.DefaultReconcileInterval, "Periodic Kubernetes reconciliation interval (env: RECONCILE_INTERVAL)")
+	cmd.Flags().IntVar(&maxReservedPerTier, "max-reserved-per-tier", policy.DefaultMaxReservedPerTier, "Maximum simultaneous drain reservations per (flavor, total_gpus) tier (env: MAX_RESERVED_PER_TIER)")
 	return cmd
 }
 
 func buildKubeConfig(kubeconfigPath string) (*rest.Config, error) {
 	if kubeconfigPath != "" {
-		cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+		paths := filepath.SplitList(kubeconfigPath)
+		rules := &clientcmd.ClientConfigLoadingRules{}
+		if len(paths) == 1 {
+			rules.ExplicitPath = paths[0]
+		} else {
+			rules.Precedence = paths
+		}
+		cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+			rules,
+			&clientcmd.ConfigOverrides{},
+		).ClientConfig()
 		if err != nil {
 			return nil, fmt.Errorf("load kubeconfig %q: %w", kubeconfigPath, err)
 		}
