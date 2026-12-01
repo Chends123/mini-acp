@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -413,23 +414,21 @@ func loadAllNodeViewsTx(ctx context.Context, tx pgx.Tx) ([]NodeView, error) {
 	for slotRows.Next() {
 		var (
 			rawNodeID  string
-			slot       SlotView
+			slotIndex  int
 			taskIDRaw  pgtype.UUID
+			taskName   *string
 			attemptRaw *int
+			updatedAt  time.Time
 		)
-		if err := slotRows.Scan(&rawNodeID, &slot.SlotIndex, &taskIDRaw, &slot.TaskName, &attemptRaw, &slot.UpdatedAt); err != nil {
+		if err := slotRows.Scan(&rawNodeID, &slotIndex, &taskIDRaw, &taskName, &attemptRaw, &updatedAt); err != nil {
 			return nil, fmt.Errorf("scan gpu slot: %w", err)
 		}
-		taskID, err := pgUUIDToTaskIDPtr(taskIDRaw)
+		nodeID := domain.NodeID(rawNodeID)
+		slot, err := buildSlotView(nodeID, slotIndex, taskIDRaw, taskName, attemptRaw, updatedAt)
 		if err != nil {
-			return nil, fmt.Errorf("parse slot task_id on node %s: %w", rawNodeID, err)
+			return nil, err
 		}
-		slot.TaskID = taskID
-		if attemptRaw != nil {
-			a := domain.AttemptNo(*attemptRaw)
-			slot.AttemptNo = &a
-		}
-		if idx, ok := idxByNodeID[domain.NodeID(rawNodeID)]; ok {
+		if idx, ok := idxByNodeID[nodeID]; ok {
 			nodes[idx].Slots = append(nodes[idx].Slots, slot)
 			if slot.TaskID != nil {
 				nodes[idx].AllocatedGPUs++

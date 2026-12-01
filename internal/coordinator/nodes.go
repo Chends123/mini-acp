@@ -494,21 +494,18 @@ func loadNodeSlotsTx(ctx context.Context, tx pgx.Tx, nodeID domain.NodeID) ([]Sl
 	allocated := 0
 	for rows.Next() {
 		var (
-			slot       SlotView
+			slotIndex  int
 			taskIDRaw  pgtype.UUID
+			taskName   *string
 			attemptRaw *int
+			updatedAt  time.Time
 		)
-		if err := rows.Scan(&slot.SlotIndex, &taskIDRaw, &slot.TaskName, &attemptRaw, &slot.UpdatedAt); err != nil {
+		if err := rows.Scan(&slotIndex, &taskIDRaw, &taskName, &attemptRaw, &updatedAt); err != nil {
 			return nil, 0, fmt.Errorf("scan slot on node %s: %w", nodeID, err)
 		}
-		taskID, err := pgUUIDToTaskIDPtr(taskIDRaw)
+		slot, err := buildSlotView(nodeID, slotIndex, taskIDRaw, taskName, attemptRaw, updatedAt)
 		if err != nil {
-			return nil, 0, fmt.Errorf("parse slot task_id on node %s: %w", nodeID, err)
-		}
-		slot.TaskID = taskID
-		if attemptRaw != nil {
-			a := domain.AttemptNo(*attemptRaw)
-			slot.AttemptNo = &a
+			return nil, 0, err
 		}
 		if slot.TaskID != nil {
 			allocated++
@@ -519,4 +516,30 @@ func loadNodeSlotsTx(ctx context.Context, tx pgx.Tx, nodeID domain.NodeID) ([]Sl
 		return nil, 0, fmt.Errorf("iterate slots on node %s: %w", nodeID, err)
 	}
 	return slots, allocated, nil
+}
+
+func buildSlotView(
+	nodeID domain.NodeID,
+	slotIndex int,
+	taskIDRaw pgtype.UUID,
+	taskName *string,
+	attemptRaw *int,
+	updatedAt time.Time,
+) (SlotView, error) {
+	taskID, err := pgUUIDToTaskIDPtr(taskIDRaw)
+	if err != nil {
+		return SlotView{}, fmt.Errorf("parse slot task_id on node %s: %w", nodeID, err)
+	}
+	var attemptNo *domain.AttemptNo
+	if attemptRaw != nil {
+		a := domain.AttemptNo(*attemptRaw)
+		attemptNo = &a
+	}
+	return SlotView{
+		SlotIndex: slotIndex,
+		TaskID:    taskID,
+		TaskName:  taskName,
+		AttemptNo: attemptNo,
+		UpdatedAt: updatedAt,
+	}, nil
 }

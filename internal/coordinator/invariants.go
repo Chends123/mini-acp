@@ -394,6 +394,9 @@ func verifyRunningBijection(snap invSnapshot) []error {
 	}
 
 	for _, task := range snap.tasks {
+		if task.status == domain.TaskQueued && task.assignedNodeID != nil {
+			errs = append(errs, fmt.Errorf("QUEUED task %s still has assigned_node_id=%s", task.taskID, *task.assignedNodeID))
+		}
 		if task.status != domain.TaskRunning {
 			continue
 		}
