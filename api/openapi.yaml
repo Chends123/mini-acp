@@ -1,0 +1,698 @@
+openapi: 3.0.3
+info:
+  title: Mini-ACP API
+  version: 1.0.0
+  description: GPU task management and single-node multi-GPU scheduling API for Mini-ACP.
+
+paths:
+  /api/v1/tasks:
+    post:
+      operationId: createTask
+      summary: Submit a GPU task
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Optional client-supplied key for idempotent task creation.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTaskRequest"
+      responses:
+        "201":
+          description: Task created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "200":
+          description: Idempotent replay returning the existing task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: Invalid request input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Idempotency key reused with a different request payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Request is inadmissible for current cluster node capacities or flavors
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    get:
+      operationId: listTasks
+      summary: List tasks with optional filters and pagination
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/TaskStatus"
+        - name: flavor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          description: Case-insensitive substring filter on task name or ID.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Filtered list of tasks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskListResponse"
+        "400":
+          description: Invalid query parameter
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/tasks/{taskId}:
+    get:
+      operationId: getTask
+      summary: Get task details and attempt history
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          description: Task details with attempts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskDetail"
+        "400":
+          description: Invalid task ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Task not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/tasks/{taskId}/complete:
+    post:
+      operationId: completeTask
+      summary: Mark a running task as completed
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          description: Task marked completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: Invalid task ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Task not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Task cannot transition to completed from its current state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/tasks/{taskId}/cancel:
+    post:
+      operationId: cancelTask
+      summary: Cancel a queued or running task
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          description: Task marked canceled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          description: Invalid task ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Task not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Task cannot be canceled from its current state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/nodes:
+    get:
+      operationId: listNodes
+      summary: List GPU nodes and per-slot allocations
+      responses:
+        "200":
+          description: List of cluster nodes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeListResponse"
+
+  /api/v1/cluster/summary:
+    get:
+      operationId: getClusterSummary
+      summary: Get aggregated cluster GPU and task summary
+      responses:
+        "200":
+          description: Current cluster summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClusterSummary"
+
+  /api/v1/admin/nodes/{nodeId}/state:
+    patch:
+      operationId: updateNodeState
+      summary: Set administrative state for a node
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateNodeStateRequest"
+      responses:
+        "200":
+          description: Updated node state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+        "400":
+          description: Invalid state request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Node not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /healthz:
+    get:
+      operationId: getHealthz
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /readyz:
+    get:
+      operationId: getReadyz
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Service is not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Prometheus metrics endpoint
+      responses:
+        "200":
+          description: Prometheus exposition format metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+
+components:
+  parameters:
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    Priority:
+      type: integer
+      enum: [0, 1, 2]
+      description: Task priority tier (0=Low, 1=Normal, 2=High).
+
+    TaskStatus:
+      type: string
+      enum:
+        - QUEUED
+        - RUNNING
+        - COMPLETED
+        - CANCELED
+        - FAILED
+
+    AttemptStatus:
+      type: string
+      enum:
+        - RUNNING
+        - COMPLETED
+        - CANCELED
+        - EVICTED
+
+    NodeState:
+      type: string
+      enum:
+        - READY
+        - CORDONED
+        - DOWN
+
+    CreateTaskRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - gpu_count
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: Non-empty task display name (1..128 characters after trimming surrounding whitespace).
+        gpu_count:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+        flavor:
+          type: string
+          description: Optional GPU hardware flavor filter; defaults to "" (any compatible node).
+        priority:
+          allOf:
+            - $ref: "#/components/schemas/Priority"
+          description: Optional scheduling priority tier; defaults to 1 (Normal).
+        run_duration_sec:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          description: Optional simulated execution duration in seconds; defaults to 30.
+
+    Task:
+      type: object
+      required:
+        - task_id
+        - name
+        - gpu_count
+        - flavor
+        - priority
+        - run_duration_sec
+        - status
+        - wait_reason
+        - assigned_node_id
+        - gpu_indices
+        - current_attempt
+        - max_retries
+        - created_at
+        - started_at
+        - finished_at
+        - updated_at
+      properties:
+        task_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        gpu_count:
+          type: integer
+          minimum: 1
+        flavor:
+          type: string
+        priority:
+          $ref: "#/components/schemas/Priority"
+        run_duration_sec:
+          type: integer
+          minimum: 1
+          maximum: 86400
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        wait_reason:
+          type: string
+        assigned_node_id:
+          type: string
+          nullable: true
+        gpu_indices:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+        current_attempt:
+          type: integer
+          minimum: 0
+        max_retries:
+          type: integer
+          minimum: 0
+          maximum: 10
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+
+    TaskAttempt:
+      type: object
+      required:
+        - task_id
+        - attempt_no
+        - job_name
+        - node_id
+        - node_epoch
+        - gpu_indices
+        - status
+        - k8s_phase
+        - evict_reason
+        - started_at
+        - finished_at
+      properties:
+        task_id:
+          type: string
+          format: uuid
+        attempt_no:
+          type: integer
+          minimum: 1
+        job_name:
+          type: string
+        node_id:
+          type: string
+        node_epoch:
+          type: integer
+          format: int64
+        gpu_indices:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+        status:
+          $ref: "#/components/schemas/AttemptStatus"
+        k8s_phase:
+          type: string
+        evict_reason:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    TaskDetail:
+      allOf:
+        - $ref: "#/components/schemas/Task"
+        - type: object
+          required:
+            - attempts
+          properties:
+            attempts:
+              type: array
+              items:
+                $ref: "#/components/schemas/TaskAttempt"
+
+    TaskListResponse:
+      type: object
+      required:
+        - items
+        - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Task"
+        total:
+          type: integer
+          minimum: 0
+
+    GPUSlot:
+      type: object
+      required:
+        - slot_index
+        - task_id
+        - task_name
+        - attempt_no
+        - updated_at
+      properties:
+        slot_index:
+          type: integer
+          minimum: 0
+        task_id:
+          type: string
+          format: uuid
+          nullable: true
+        task_name:
+          type: string
+          nullable: true
+        attempt_no:
+          type: integer
+          minimum: 1
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+
+    Node:
+      type: object
+      required:
+        - node_id
+        - flavor
+        - gpu_model
+        - total_gpus
+        - allocated_gpus
+        - free_gpus
+        - state
+        - admin_state
+        - k8s_state
+        - node_epoch
+        - reserved_for_task_id
+        - slots
+        - updated_at
+      properties:
+        node_id:
+          type: string
+        flavor:
+          type: string
+        gpu_model:
+          type: string
+        total_gpus:
+          type: integer
+          minimum: 0
+        allocated_gpus:
+          type: integer
+          minimum: 0
+        free_gpus:
+          type: integer
+          minimum: 0
+        state:
+          $ref: "#/components/schemas/NodeState"
+        admin_state:
+          type: string
+          enum:
+            - CORDONED
+            - DOWN
+            - null
+          nullable: true
+        k8s_state:
+          $ref: "#/components/schemas/NodeState"
+        node_epoch:
+          type: integer
+          format: int64
+        reserved_for_task_id:
+          type: string
+          format: uuid
+          nullable: true
+        slots:
+          type: array
+          items:
+            $ref: "#/components/schemas/GPUSlot"
+        updated_at:
+          type: string
+          format: date-time
+
+    NodeListResponse:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+
+    UpdateNodeStateRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+      properties:
+        state:
+          $ref: "#/components/schemas/NodeState"
+
+    ClusterSummary:
+      type: object
+      required:
+        - total_nodes
+        - ready_nodes
+        - cordoned_nodes
+        - down_nodes
+        - total_gpus
+        - allocated_gpus
+        - free_gpus
+        - max_ready_node_free_gpus
+        - max_single_node_gpus
+        - queued_tasks
+        - running_tasks
+        - completed_tasks
+        - canceled_tasks
+        - failed_tasks
+      properties:
+        total_nodes:
+          type: integer
+          minimum: 0
+        ready_nodes:
+          type: integer
+          minimum: 0
+        cordoned_nodes:
+          type: integer
+          minimum: 0
+        down_nodes:
+          type: integer
+          minimum: 0
+        total_gpus:
+          type: integer
+          minimum: 0
+        allocated_gpus:
+          type: integer
+          minimum: 0
+        free_gpus:
+          type: integer
+          minimum: 0
+        max_ready_node_free_gpus:
+          type: integer
+          minimum: 0
+        max_single_node_gpus:
+          type: integer
+          minimum: 0
+        queued_tasks:
+          type: integer
+          minimum: 0
+        running_tasks:
+          type: integer
+          minimum: 0
+        completed_tasks:
+          type: integer
+          minimum: 0
+        canceled_tasks:
+          type: integer
+          minimum: 0
+        failed_tasks:
+          type: integer
+          minimum: 0
+
+    HealthResponse:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+          nullable: true
