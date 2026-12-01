@@ -159,6 +159,25 @@ func (c *Coordinator) withStateLock(ctx context.Context, fn func(pgx.Tx) (bool, 
 	return nil
 }
 
+func (c *Coordinator) withReadOnlySnapshot(ctx context.Context, fn func(pgx.Tx) error) error {
+	tx, err := c.pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return fmt.Errorf("begin read-only snapshot transaction: %w", err)
+	}
+	defer rollbackTx(tx)
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit read-only snapshot transaction: %w", err)
+	}
+	return nil
+}
+
 func rollbackTx(tx pgx.Tx) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
