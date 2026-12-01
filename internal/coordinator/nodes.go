@@ -432,7 +432,7 @@ func loadNodeViewTx(ctx context.Context, tx pgx.Tx, nodeID domain.NodeID) (NodeV
 	)
 	err := tx.QueryRow(ctx, `
 		SELECT n.node_id, n.flavor, n.gpu_model, n.total_gpus, n.state,
-		       n.admin_state, n.k8s_state, n.node_epoch, nr.task_id, n.updated_at
+		       n.admin_state, n.k8s_state, n.node_epoch, n.last_k8s_rv, nr.task_id, n.updated_at
 		FROM nodes n
 		LEFT JOIN node_reservations nr ON nr.node_id = n.node_id
 		WHERE n.node_id = $1
@@ -445,6 +445,7 @@ func loadNodeViewTx(ctx context.Context, tx pgx.Tx, nodeID domain.NodeID) (NodeV
 		&adminState,
 		&k8sState,
 		&view.NodeEpoch,
+		&view.LastK8sRV,
 		&resTaskRaw,
 		&view.UpdatedAt,
 	)

@@ -161,6 +161,9 @@ func desiredNodeMutation(k8sNode *corev1.Node, dbNode coordinator.NodeView) (*co
 	changed := false
 
 	if dbNode.AdminState != nil && *dbNode.AdminState == domain.NodeDown {
+		if updated.Annotations[AnnotationAdminManaged] != "true" && k8sNode.Spec.Unschedulable {
+			changed = ensureAnnotation(updated, AnnotationPrevUnschedulable, "true") || changed
+		}
 		changed = ensureAnnotation(updated, AnnotationAdminManaged, "true") || changed
 		changed = ensureAnnotation(updated, AnnotationNodeState, NodeStateDownAnnotationValue) || changed
 		changed = ensureUnschedulable(updated, true) || changed
@@ -168,19 +171,24 @@ func desiredNodeMutation(k8sNode *corev1.Node, dbNode coordinator.NodeView) (*co
 	}
 
 	if dbNode.AdminState != nil && *dbNode.AdminState == domain.NodeCordoned {
+		if updated.Annotations[AnnotationAdminManaged] != "true" && k8sNode.Spec.Unschedulable {
+			changed = ensureAnnotation(updated, AnnotationPrevUnschedulable, "true") || changed
+		}
 		changed = ensureAnnotation(updated, AnnotationAdminManaged, "true") || changed
 		changed = deleteAnnotation(updated, AnnotationNodeState) || changed
 		changed = ensureUnschedulable(updated, true) || changed
 		return returnIfChanged(updated, changed)
 	}
 
-	// AdminState == nil: revert mutations owned by Mini-ACP admin overrides without fighting
-	// external cluster-operator cordons or annotations, and strip lingering recovery taints.
+	// AdminState == nil: revert mutations owned by Mini-ACP admin overrides while restoring any
+	// pre-existing operator cordon, and strip lingering recovery taints.
 	if updated.Annotations[AnnotationAdminManaged] == "true" {
+		restoreCordoned := updated.Annotations[AnnotationPrevUnschedulable] == "true"
 		changed = deleteAnnotation(updated, AnnotationAdminManaged) || changed
+		changed = deleteAnnotation(updated, AnnotationPrevUnschedulable) || changed
 		changed = deleteAnnotation(updated, AnnotationNodeState) || changed
-		changed = ensureUnschedulable(updated, false) || changed
-		changed = stripTaints(updated, true) || changed
+		changed = ensureUnschedulable(updated, restoreCordoned) || changed
+		changed = stripTaints(updated, !restoreCordoned) || changed
 	}
 
 	if isNodeReady(updated) && updated.Annotations[AnnotationNodeState] != NodeStateDownAnnotationValue {
@@ -306,6 +314,11 @@ func buildJobSpec(att coordinator.RunningAttemptRecord, namespace string, ttlSec
 						},
 						{
 							Key:      TaintKeyNvidiaGPU,
+							Operator: corev1.TolerationOpExists,
+							Effect:   corev1.TaintEffectNoSchedule,
+						},
+						{
+							Key:      corev1.TaintNodeUnschedulable,
 							Operator: corev1.TolerationOpExists,
 							Effect:   corev1.TaintEffectNoSchedule,
 						},

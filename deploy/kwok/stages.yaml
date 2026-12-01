@@ -132,11 +132,10 @@ spec:
         subresource: status
         template: |
           {{ $now := Now }}
-          {{ $lastTransitionTime := or .metadata.creationTimestamp $now }}
           conditions:
-          {{ range NodeConditions }}
+          {{ range .status.conditions }}
           - lastHeartbeatTime: {{ $now | Quote }}
-            lastTransitionTime: {{ $lastTransitionTime | Quote }}
+            lastTransitionTime: {{ (or .lastTransitionTime $now) | Quote }}
             message: {{ .message | Quote }}
             reason: {{ .reason | Quote }}
             status: {{ .status | Quote }}
@@ -281,7 +280,7 @@ spec:
                 exitCode: 0
                 finishedAt: {{ $now | Quote }}
                 reason: Completed
-                startedAt: {{ $now | Quote }}
+                startedAt: {{ (or .status.startTime $now) | Quote }}
             {{ end }}
           {{ end }}
 
@@ -355,7 +354,7 @@ spec:
                 exitCode: 0
                 finishedAt: {{ $now | Quote }}
                 reason: Completed
-                startedAt: {{ $now | Quote }}
+                startedAt: {{ (or .status.startTime $now) | Quote }}
           {{ end }}
           phase: Succeeded
 ---

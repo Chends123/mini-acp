@@ -54,6 +54,8 @@ const (
 	AnnotationNodeState = "miniacp.io/node-state"
 	// AnnotationAdminManaged records that Mini-ACP's admin override currently owns node state mutations.
 	AnnotationAdminManaged = "miniacp.io/admin-managed"
+	// AnnotationPrevUnschedulable preserves a pre-existing operator cordon across Mini-ACP admin overrides.
+	AnnotationPrevUnschedulable = "miniacp.io/prev-unschedulable"
 	// AnnotationRunDuration specifies the KWOK simulated run duration on a Job's Pod template.
 	AnnotationRunDuration = "miniacp.io/run-duration"
 

@@ -77,8 +77,8 @@ func TestBuildJobSpec(t *testing.T) {
 		t.Errorf("unexpected MatchFields: %+v", mf)
 	}
 
-	if len(job.Spec.Template.Spec.Tolerations) != 4 {
-		t.Fatalf("expected 4 tolerations, got %d", len(job.Spec.Template.Spec.Tolerations))
+	if len(job.Spec.Template.Spec.Tolerations) != 5 {
+		t.Fatalf("expected 5 tolerations (including unschedulable drain toleration), got %d", len(job.Spec.Template.Spec.Tolerations))
 	}
 	for _, tol := range job.Spec.Template.Spec.Tolerations {
 		if tol.Effect == corev1.TaintEffectNoExecute {

@@ -60,6 +60,7 @@ type activeState struct {
 	bridge      *Bridge
 	nodeLister  corelisters.NodeLister
 	jobLister   batchlisters.JobNamespaceLister
+	podLister   corelisters.PodNamespaceLister
 	queue       workqueue.TypedRateLimitingInterface[workItem]
 	mu          sync.Mutex
 	lastSeenRV  map[string]int64
@@ -101,11 +102,18 @@ func (b *Bridge) CheckReadiness(ctx context.Context) error {
 	if err := b.coord.CheckReadiness(ctx); err != nil {
 		return fmt.Errorf("coordinator readiness: %w", err)
 	}
-	if _, err := b.client.CoreV1().Namespaces().Get(ctx, b.cfg.WorkloadNamespace, metav1.GetOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("kubernetes api readiness: %w", err)
+	_, nsErr := b.client.CoreV1().Namespaces().Get(ctx, b.cfg.WorkloadNamespace, metav1.GetOptions{})
+	if b.isLeader.Load() {
+		if nsErr != nil {
+			return fmt.Errorf("kubernetes workload namespace %s readiness: %w", b.cfg.WorkloadNamespace, nsErr)
+		}
+		if !b.cachesSynced.Load() {
+			return errors.New("k8sbridge leader informer caches not synced")
+		}
+		return nil
 	}
-	if b.isLeader.Load() && !b.cachesSynced.Load() {
-		return errors.New("k8sbridge leader informer caches not synced")
+	if nsErr != nil && !apierrors.IsNotFound(nsErr) {
+		return fmt.Errorf("kubernetes api readiness: %w", nsErr)
 	}
 	return nil
 }
@@ -136,6 +144,12 @@ func (b *Bridge) ensureNamespaces(ctx context.Context) error {
 }
 
 func (b *Bridge) ensureNamespace(ctx context.Context, name string) error {
+	if _, err := b.client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{}); err == nil {
+		return nil
+	} else if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("get namespace %s: %w", name, err)
+	}
+
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 	}
@@ -165,6 +179,7 @@ func (b *Bridge) runWithLeaderElection(ctx context.Context) error {
 			activeErr  error
 			stopped    bool
 		)
+		electorCtx, cancelElector := context.WithCancel(ctx)
 
 		elector, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
 			Lock:            lock,
@@ -177,12 +192,18 @@ func (b *Bridge) runWithLeaderElection(ctx context.Context) error {
 					activeMu.Lock()
 					if stopped || leadCtx.Err() != nil {
 						activeMu.Unlock()
+						cancelElector()
 						return
 					}
 					done := make(chan struct{})
 					activeDone = done
 					activeMu.Unlock()
-					defer close(done)
+					defer func() {
+						close(done)
+						// Always cancel electorCtx when the leader loop exits so LeaderElector
+						// releases the Lease instead of renewing as an idle zombie leader.
+						cancelElector()
+					}()
 
 					if runErr := b.runAsLeader(leadCtx); runErr != nil && leadCtx.Err() == nil {
 						activeMu.Lock()
@@ -197,10 +218,12 @@ func (b *Bridge) runWithLeaderElection(ctx context.Context) error {
 			},
 		})
 		if err != nil {
+			cancelElector()
 			return fmt.Errorf("create leader elector: %w", err)
 		}
 
-		elector.Run(ctx)
+		elector.Run(electorCtx)
+		cancelElector()
 
 		activeMu.Lock()
 		stopped = true
@@ -256,6 +279,7 @@ func (b *Bridge) runActive(ctx context.Context) error {
 
 	nodeInformer := nodeFactory.Core().V1().Nodes()
 	jobInformer := jobFactory.Batch().V1().Jobs()
+	podInformer := jobFactory.Core().V1().Pods()
 
 	queue := workqueue.NewTypedRateLimitingQueue(
 		workqueue.DefaultTypedControllerRateLimiter[workItem](),
@@ -265,40 +289,48 @@ func (b *Bridge) runActive(ctx context.Context) error {
 		bridge:      b,
 		nodeLister:  nodeInformer.Lister(),
 		jobLister:   jobInformer.Lister().Jobs(b.cfg.WorkloadNamespace),
+		podLister:   podInformer.Lister().Pods(b.cfg.WorkloadNamespace),
 		queue:       queue,
 		lastSeenRV:  make(map[string]int64),
 		pendingDel:  make(map[string]pendingDeleteInfo),
 		runningJobs: make(map[string]bool),
 	}
 
-	if err := state.registerEventHandlers(nodeInformer.Informer(), jobInformer.Informer()); err != nil {
+	if err := state.registerEventHandlers(nodeInformer.Informer(), jobInformer.Informer(), podInformer.Informer()); err != nil {
 		queue.ShutDown()
 		return err
 	}
 
-	nodeFactory.Start(ctx.Done())
-	jobFactory.Start(ctx.Done())
+	loopCtx, cancelLoop := context.WithCancel(ctx)
+	nodeFactory.Start(loopCtx.Done())
+	jobFactory.Start(loopCtx.Done())
 	defer func() {
+		cancelLoop()
 		queue.ShutDown()
 		nodeFactory.Shutdown()
 		jobFactory.Shutdown()
 	}()
 
-	if !cache.WaitForCacheSync(ctx.Done(), nodeInformer.Informer().HasSynced, jobInformer.Informer().HasSynced) {
+	if !cache.WaitForCacheSync(
+		loopCtx.Done(),
+		nodeInformer.Informer().HasSynced,
+		jobInformer.Informer().HasSynced,
+		podInformer.Informer().HasSynced,
+	) {
 		if isContextDone(ctx) {
 			return nil
 		}
 		return errors.New("k8sbridge informer caches failed to sync")
 	}
-	b.cachesSynced.Store(true)
 
-	wakeCh, err := b.coord.SubscribeWake(ctx, coordinator.WakeK8s)
+	wakeCh, err := b.coord.SubscribeWake(loopCtx, coordinator.WakeK8s)
 	if err != nil {
 		if isContextDone(ctx) {
 			return nil
 		}
 		return fmt.Errorf("subscribe coordinator k8s wake: %w", err)
 	}
+	b.cachesSynced.Store(true)
 
 	// Enqueue initial full reconcile after cache sync so any existing DB tasks or admin overrides converge immediately.
 	queue.Add(workItem{kind: workReconcileAll})
@@ -307,20 +339,20 @@ func (b *Bridge) runActive(ctx context.Context) error {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		state.runWorker(ctx)
+		state.runWorker(loopCtx)
 	}()
 	go func() {
 		defer wg.Done()
-		state.runWakeFeeder(ctx, wakeCh)
+		state.runWakeFeeder(loopCtx, wakeCh)
 	}()
 
-	<-ctx.Done()
+	<-loopCtx.Done()
 	queue.ShutDown()
 	wg.Wait()
 	return nil
 }
 
-func (s *activeState) registerEventHandlers(nodeInf, jobInf cache.SharedIndexInformer) error {
+func (s *activeState) registerEventHandlers(nodeInf, jobInf, podInf cache.SharedIndexInformer) error {
 	if _, err := nodeInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			if node, ok := obj.(*corev1.Node); ok && node != nil {
@@ -364,7 +396,32 @@ func (s *activeState) registerEventHandlers(nodeInf, jobInf cache.SharedIndexInf
 	}); err != nil {
 		return fmt.Errorf("register job informer handlers: %w", err)
 	}
+
+	if _, err := podInf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			s.enqueuePodParentJob(obj)
+		},
+		UpdateFunc: func(_, newObj any) {
+			s.enqueuePodParentJob(newObj)
+		},
+	}); err != nil {
+		return fmt.Errorf("register pod informer handlers: %w", err)
+	}
 	return nil
+}
+
+func (s *activeState) enqueuePodParentJob(obj any) {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok || pod == nil {
+		return
+	}
+	if jobName := pod.Labels["job-name"]; jobName != "" {
+		s.queue.Add(workItem{kind: workSyncJob, name: jobName})
+		return
+	}
+	if jobName := pod.Labels["batch.kubernetes.io/job-name"]; jobName != "" {
+		s.queue.Add(workItem{kind: workSyncJob, name: jobName})
+	}
 }
 
 func (s *activeState) enqueueNodeSync(node *corev1.Node) {

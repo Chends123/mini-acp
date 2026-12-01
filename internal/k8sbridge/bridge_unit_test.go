@@ -224,6 +224,22 @@ func TestBridgeFakeClientReconciliationLifecycle(t *testing.T) {
 	if _, err := client.BatchV1().Jobs("miniacp-workloads").UpdateStatus(ctx, job1, metav1.UpdateOptions{}); err != nil {
 		t.Fatalf("UpdateStatus Active: %v", err)
 	}
+	// Active=1 alone (while Pod is still Pending) must NOT misreport K8sPhase="Running";
+	// creating a Running Pod transitions K8sPhase to "Running".
+	pod1 := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      jobName1 + "-pod",
+			Namespace: "miniacp-workloads",
+			Labels: map[string]string{
+				k8sbridge.LabelManagedBy:       k8sbridge.ManagedByValue,
+				"batch.kubernetes.io/job-name": jobName1,
+			},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	if _, err := client.CoreV1().Pods("miniacp-workloads").Create(ctx, pod1, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Create Running Pod: %v", err)
+	}
 	waitUntil(t, 5*time.Second, "attempt 1 K8sPhase updated to Running", func() bool {
 		detail, getErr := coord.GetTask(ctx, sub1.Task.TaskID)
 		return getErr == nil && len(detail.Attempts) == 1 && detail.Attempts[0].K8sPhase == "Running"
@@ -406,20 +422,95 @@ func TestBridgeFakeClientStaleReadFenceAndAdminNonFighting(t *testing.T) {
 		t.Fatalf("Bridge unexpectedly mutated externally cordoned node-b: unsched=%v ann=%v", gotNodeB.Spec.Unschedulable, gotNodeB.Annotations)
 	}
 
-	// Admin CORDONED -> READY roundtrip on node-a (wait: set node-a ready in K8s first? Set admin CORDONED on node-b!).
+	// Admin CORDONED -> READY roundtrip on externally-cordoned node-b preserves pre-existing operator cordon!
 	if _, err := coord.SetNodeAdminState(ctx, "node-b", domain.NodeCordoned); err != nil {
 		t.Fatalf("SetNodeAdminState CORDONED: %v", err)
 	}
-	waitUntil(t, 4*time.Second, "admin-managed set on node-b", func() bool {
+	waitUntil(t, 4*time.Second, "admin-managed and prev-unschedulable set on node-b", func() bool {
 		n, gErr := client.CoreV1().Nodes().Get(ctx, "node-b", metav1.GetOptions{})
-		return gErr == nil && n.Annotations[k8sbridge.AnnotationAdminManaged] == "true" && n.Spec.Unschedulable
+		return gErr == nil &&
+			n.Annotations[k8sbridge.AnnotationAdminManaged] == "true" &&
+			n.Annotations[k8sbridge.AnnotationPrevUnschedulable] == "true" &&
+			n.Spec.Unschedulable
 	})
 	if _, err := coord.SetNodeAdminState(ctx, "node-b", domain.NodeReady); err != nil {
 		t.Fatalf("SetNodeAdminState READY: %v", err)
 	}
-	waitUntil(t, 4*time.Second, "admin-managed cleared and node-b uncordoned", func() bool {
+	waitUntil(t, 4*time.Second, "admin-managed cleared while pre-existing operator cordon on node-b is preserved", func() bool {
 		n, gErr := client.CoreV1().Nodes().Get(ctx, "node-b", metav1.GetOptions{})
-		return gErr == nil && n.Annotations[k8sbridge.AnnotationAdminManaged] == "" && !n.Spec.Unschedulable
+		return gErr == nil && n.Annotations[k8sbridge.AnnotationAdminManaged] == "" && n.Spec.Unschedulable
+	})
+
+	if err := coord.AssertInvariants(ctx); err != nil {
+		t.Fatalf("AssertInvariants: %v", err)
+	}
+}
+
+func TestBridgeReviewHardeningRegressions(t *testing.T) {
+	coord := newTestCoordinator(t)
+	ctx := context.Background()
+
+	// Seed ghost node-ghost in PostgreSQL (simulating node deleted while Bridge was offline).
+	if err := coord.SyncNodeFromK8s(ctx, coordinator.NodeObservation{
+		NodeID: "node-ghost", Flavor: "gpu-2x", GPUModel: "L4", TotalGPUs: 2, K8sState: domain.NodeReady, ResourceVersion: 10,
+	}); err != nil {
+		t.Fatalf("seed node-ghost: %v", err)
+	}
+
+	preExistingNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "miniacp-workloads"}}
+	nodeLive := newFakeGPUNode("node-live", "gpu-4x", "A100", "4", "4", "10")
+	client := fake.NewClientset(preExistingNS, nodeLive)
+
+	// Enforce least-privilege RBAC: forbid Namespaces().Create when namespace already exists!
+	client.PrependReactor("create", "namespaces", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(corev1.Resource("namespaces"), "miniacp-workloads", errors.New("forbidden"))
+	})
+
+	bridge, err := k8sbridge.New(client, coord, k8sbridge.Config{
+		WorkloadNamespace: "miniacp-workloads",
+		ReconcileInterval: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("k8sbridge.New: %v", err)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- bridge.Run(runCtx)
+	}()
+	defer func() {
+		cancel()
+		if err := <-runDone; err != nil {
+			t.Errorf("bridge.Run: %v", err)
+		}
+	}()
+
+	// 1. Downtime-deleted node-ghost must converge to DOWN with 0 GPUs while node-live is READY.
+	waitUntil(t, 4*time.Second, "node-ghost marked DOWN and node-live READY", func() bool {
+		nodes, listErr := coord.ListNodes(ctx)
+		if listErr != nil || len(nodes) != 2 {
+			return false
+		}
+		return nodes[0].NodeID == "node-ghost" && nodes[0].State == domain.NodeDown && nodes[0].TotalGPUs == 0 &&
+			nodes[1].NodeID == "node-live" && nodes[1].State == domain.NodeReady && nodes[1].TotalGPUs == 4
+	})
+
+	// 2. Removing miniacp.io/managed-gpu-node label from live node-live must transition it to DOWN (0 GPUs).
+	liveObj, err := client.CoreV1().Nodes().Get(ctx, "node-live", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get node-live: %v", err)
+	}
+	unlabeled := liveObj.DeepCopy()
+	delete(unlabeled.Labels, k8sbridge.LabelManagedGPUNode)
+	unlabeled.ResourceVersion = "11"
+	if _, err := client.CoreV1().Nodes().Update(ctx, unlabeled, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("unlabel node-live: %v", err)
+	}
+
+	waitUntil(t, 4*time.Second, "unlabeled node-live marked DOWN with 0 GPUs", func() bool {
+		nodes, listErr := coord.ListNodes(ctx)
+		return listErr == nil && len(nodes) == 2 && nodes[1].State == domain.NodeDown && nodes[1].TotalGPUs == 0
 	})
 
 	if err := coord.AssertInvariants(ctx); err != nil {
