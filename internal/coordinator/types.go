@@ -156,6 +156,7 @@ type NodeView struct {
 	AdminState        *domain.NodeState `json:"admin_state"`
 	K8sState          domain.NodeState  `json:"k8s_state"`
 	NodeEpoch         int64             `json:"node_epoch"`
+	LastK8sRV         int64             `json:"-"`
 	ReservedForTaskID *domain.TaskID    `json:"reserved_for_task_id"`
 	Slots             []SlotView        `json:"slots"`
 	UpdatedAt         time.Time         `json:"updated_at"`

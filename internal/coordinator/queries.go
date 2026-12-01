@@ -339,7 +339,7 @@ func loadTaskAttemptsTx(ctx context.Context, tx pgx.Tx, taskID domain.TaskID) ([
 func loadAllNodeViewsTx(ctx context.Context, tx pgx.Tx) ([]NodeView, error) {
 	nodeRows, err := tx.Query(ctx, `
 		SELECT n.node_id, n.flavor, n.gpu_model, n.total_gpus, n.state,
-		       n.admin_state, n.k8s_state, n.node_epoch, nr.task_id, n.updated_at
+		       n.admin_state, n.k8s_state, n.node_epoch, n.last_k8s_rv, nr.task_id, n.updated_at
 		FROM nodes n
 		LEFT JOIN node_reservations nr ON nr.node_id = n.node_id
 		ORDER BY n.node_id ASC
@@ -370,6 +370,7 @@ func loadAllNodeViewsTx(ctx context.Context, tx pgx.Tx) ([]NodeView, error) {
 			&adminState,
 			&k8sState,
 			&view.NodeEpoch,
+			&view.LastK8sRV,
 			&resTaskRaw,
 			&view.UpdatedAt,
 		); err != nil {
