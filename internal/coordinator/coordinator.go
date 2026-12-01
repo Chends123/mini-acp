@@ -7,9 +7,13 @@ import (
 	"io/fs"
 	"math"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Chends123/mini-acp/internal/domain"
@@ -19,10 +23,15 @@ import (
 
 const (
 	advisoryLockMigrate int64 = 1000
+	advisoryLockState   int64 = 1001
 
 	wakeChannelName = "miniacp_wake"
 	wakePayloadBoth = "both"
 )
+
+type queryRower interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
 
 // Coordinator is the sole owner of Mini-ACP's PostgreSQL tables, transactional state
 // transitions, scheduling coordination, LISTEN/NOTIFY wakeups, and invariant verification.
@@ -108,6 +117,48 @@ func normalizeConfig(cfg Config) Config {
 	return cfg
 }
 
+func setLocalLockTimeout(ctx context.Context, tx pgx.Tx, timeout time.Duration) error {
+	ms := timeout.Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	_, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", fmt.Sprintf("%dms", ms))
+	if err != nil {
+		return fmt.Errorf("set local lock_timeout: %w", err)
+	}
+	return nil
+}
+
+// withStateLock executes fn inside a transaction holding blocking advisory lock 1001
+// with SET LOCAL lock_timeout applied. If fn returns commit=false and err=nil, the
+// transaction is rolled back without committing (for idempotent or fenced no-ops).
+func (c *Coordinator) withStateLock(ctx context.Context, fn func(pgx.Tx) (bool, error)) error {
+	tx, err := c.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin state transaction: %w", err)
+	}
+	defer rollbackTx(tx)
+
+	if err := setLocalLockTimeout(ctx, tx, c.cfg.LockTimeout); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", advisoryLockState); err != nil {
+		return fmt.Errorf("acquire state advisory lock: %w", err)
+	}
+
+	shouldCommit, err := fn(tx)
+	if err != nil {
+		return err
+	}
+	if !shouldCommit {
+		return nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit state transaction: %w", err)
+	}
+	return nil
+}
+
 func rollbackTx(tx pgx.Tx) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -115,4 +166,61 @@ func rollbackTx(tx pgx.Tx) {
 	if err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 		_ = err
 	}
+}
+
+func notifyWake(ctx context.Context, tx pgx.Tx, payload string) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_notify($1, $2)", wakeChannelName, payload); err != nil {
+		return fmt.Errorf("pg_notify %s (%s): %w", wakeChannelName, payload, err)
+	}
+	return nil
+}
+
+func queryNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	var now time.Time
+	if err := tx.QueryRow(ctx, "SELECT now()").Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("query postgres now(): %w", err)
+	}
+	return now, nil
+}
+
+func isCleanUTF8Text(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsRune(s, '\x00')
+}
+
+func int32SliceToInt(in []int32) []int {
+	if len(in) == 0 {
+		return []int{}
+	}
+	out := make([]int, len(in))
+	for i, v := range in {
+		out[i] = int(v)
+	}
+	return out
+}
+
+func pgUUIDToTaskIDPtr(u pgtype.UUID) (*domain.TaskID, error) {
+	if !u.Valid {
+		return nil, nil
+	}
+	id, err := domain.ParseTaskID(uuid.UUID(u.Bytes).String())
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func nodeIDPtrFromString(raw *string) *domain.NodeID {
+	if raw == nil {
+		return nil
+	}
+	id := domain.NodeID(*raw)
+	return &id
+}
+
+func nodeStatePtrFromString(raw *string) *domain.NodeState {
+	if raw == nil {
+		return nil
+	}
+	st := domain.NodeState(*raw)
+	return &st
 }
