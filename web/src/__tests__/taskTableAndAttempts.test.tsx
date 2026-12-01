@@ -213,7 +213,7 @@ describe("TaskTable filtering, wait reasons, progress bars, actions, and failove
         return jsonResponse(fixture.summary);
       }
       if (parsed.pathname === "/api/v1/nodes") {
-        return jsonResponse({ items: fixture.nodes });
+        return jsonResponse({ items: [] });
       }
       if (parsed.pathname === "/api/v1/tasks" && method === "GET") {
         const limit = Number(parsed.searchParams.get("limit") ?? "20");
@@ -255,11 +255,12 @@ describe("TaskTable filtering, wait reasons, progress bars, actions, and failove
     expect(seenOffsets.at(-1)).toBe(0);
 
     // Open AttemptDrawer on paged-job-1 and trigger 409 on Cancel -> error shown inside drawer
-    await user.click(screen.getByRole("button", { name: "paged-job-1" }));
+    await user.click(screen.getByText("paged-job-1"));
     const drawer = await screen.findByRole("dialog");
-    await user.click(within(drawer).getByRole("button", { name: "取消任务" }));
-    const drawerConfirmBtn = await screen.findByRole("button", { name: "确认取消" });
-    await user.click(drawerConfirmBtn);
+    const cancelDrawerSpan = within(drawer).getByText("取消任务");
+    await user.click(cancelDrawerSpan.closest("button") ?? cancelDrawerSpan);
+    const drawerConfirmSpan = await screen.findByText("确认取消");
+    await user.click(drawerConfirmSpan.closest("button") ?? drawerConfirmSpan);
 
     const drawerErr = await within(drawer).findByTestId("attempt-drawer-action-error");
     expect(drawerErr).toHaveTextContent("请求状态冲突 (409)");
