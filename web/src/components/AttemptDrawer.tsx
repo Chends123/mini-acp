@@ -12,12 +12,14 @@ import {
   TASK_STATUS_META,
 } from "../utils/formatters";
 import { formatEvictReason, formatWaitReason } from "../utils/waitReason";
-import type { PendingTaskAction } from "./TaskTable";
+import type { PendingTaskActionsMap } from "./TaskTable";
 
 export interface AttemptDrawerProps {
   taskId: string | null;
   pollIntervalMs: number | false;
-  pendingAction: PendingTaskAction | null;
+  pendingActions: PendingTaskActionsMap;
+  actionError?: { title: string; description: string } | null;
+  onClearActionError?: () => void;
   onClose: () => void;
   onCancelTask: (task: Task) => Promise<void>;
   onCompleteTask: (task: Task) => Promise<void>;
@@ -37,7 +39,9 @@ function LiveElapsedText({
 export function AttemptDrawer({
   taskId,
   pollIntervalMs,
-  pendingAction,
+  pendingActions,
+  actionError = null,
+  onClearActionError,
   onClose,
   onCancelTask,
   onCompleteTask,
@@ -50,14 +54,10 @@ export function AttemptDrawer({
     : [];
 
   const waitReason = detail ? formatWaitReason(detail.wait_reason) : null;
-  const isCanceling =
-    detail !== undefined &&
-    pendingAction?.taskId === detail.task_id &&
-    pendingAction.action === "cancel";
-  const isCompleting =
-    detail !== undefined &&
-    pendingAction?.taskId === detail.task_id &&
-    pendingAction.action === "complete";
+  const activeAction = detail !== undefined ? pendingActions[detail.task_id] : undefined;
+  const isCanceling = activeAction === "cancel";
+  const isCompleting = activeAction === "complete";
+  const hasPendingMutation = activeAction !== undefined;
 
   const errorInfo = detailQuery.isError ? describeApiError(detailQuery.error) : null;
 
@@ -76,9 +76,14 @@ export function AttemptDrawer({
                 description="任务将立即完成并释放 GPU 卡槽。"
                 okText="确认完成"
                 cancelText="返回"
+                disabled={hasPendingMutation}
                 onConfirm={() => onCompleteTask(detail)}
               >
-                <Button size="small" loading={isCompleting}>
+                <Button
+                  size="small"
+                  loading={isCompleting}
+                  disabled={hasPendingMutation && !isCompleting}
+                >
                   提前完成
                 </Button>
               </Popconfirm>
@@ -89,10 +94,16 @@ export function AttemptDrawer({
                 description="取消后将停止排队或中止运行并回收 GPU。"
                 okText="确认取消"
                 cancelText="返回"
+                disabled={hasPendingMutation}
                 okButtonProps={{ danger: true }}
                 onConfirm={() => onCancelTask(detail)}
               >
-                <Button size="small" danger loading={isCanceling}>
+                <Button
+                  size="small"
+                  danger
+                  loading={isCanceling}
+                  disabled={hasPendingMutation && !isCanceling}
+                >
                   取消任务
                 </Button>
               </Popconfirm>
@@ -103,7 +114,7 @@ export function AttemptDrawer({
     >
       {detailQuery.isLoading && !detail ? (
         <Skeleton active paragraph={{ rows: 8 }} />
-      ) : errorInfo ? (
+      ) : errorInfo && !detail ? (
         <Alert
           type="error"
           showIcon
@@ -117,6 +128,30 @@ export function AttemptDrawer({
         />
       ) : detail ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          {actionError ? (
+            <Alert
+              type="error"
+              showIcon
+              closable
+              onClose={onClearActionError}
+              message={actionError.title}
+              description={actionError.description}
+              data-testid="attempt-drawer-action-error"
+            />
+          ) : null}
+          {errorInfo ? (
+            <Alert
+              type="warning"
+              showIcon
+              message={`后台刷新暂不可用 · ${errorInfo.title}`}
+              description={errorInfo.description}
+              action={
+                <Button size="small" onClick={() => void detailQuery.refetch()}>
+                  重试
+                </Button>
+              }
+            />
+          ) : null}
           <div
             style={{
               display: "flex",
@@ -218,7 +253,13 @@ export function AttemptDrawer({
             {sortedAttempts.length === 0 ? (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description="尚无执行尝试记录，任务正在等待首次调度落位"
+                description={
+                  detail.status === "CANCELED"
+                    ? "任务在首次调度落位前已取消"
+                    : detail.status === "FAILED"
+                      ? "任务在首次调度落位前已终止"
+                      : "尚无执行尝试记录，任务正在等待首次调度落位"
+                }
               />
             ) : (
               <Timeline

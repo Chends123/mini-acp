@@ -131,7 +131,10 @@ describe("TaskTable filtering, wait reasons, progress bars, actions, and failove
     render(<WorkbenchApp queryClient={createTestQueryClient()} pollIntervalMs={false} />);
 
     // Early Complete on RUNNING failover task
-    const failoverBtn = await screen.findByRole("button", { name: "failover-sft-job" });
+    const tasksRegion = await screen.findByRole("region", { name: "计算任务队列与执行列表" });
+    const failoverBtn = await within(tasksRegion).findByRole("button", {
+      name: "failover-sft-job",
+    });
     const runningRow = failoverBtn.closest("tr");
     expect(runningRow).not.toBeNull();
     await user.click(within(runningRow as HTMLElement).getByText("提前完成"));
@@ -160,7 +163,10 @@ describe("TaskTable filtering, wait reasons, progress bars, actions, and failove
 
     render(<WorkbenchApp queryClient={createTestQueryClient()} pollIntervalMs={false} />);
 
-    const failoverButton = await screen.findByRole("button", { name: "failover-sft-job" });
+    const tasksRegion = await screen.findByRole("region", { name: "计算任务队列与执行列表" });
+    const failoverButton = await within(tasksRegion).findByRole("button", {
+      name: "failover-sft-job",
+    });
     await user.click(failoverButton);
 
     const drawer = await screen.findByRole("dialog");
@@ -183,5 +189,79 @@ describe("TaskTable filtering, wait reasons, progress bars, actions, and failove
     expect(attempt2).toHaveTextContent("node-a (Epoch #2)");
     expect(attempt2).toHaveTextContent("job-44444444444444448444444444444444-a2");
     expect(attempt2).toHaveTextContent("Running");
+  });
+
+  it("clamps pagination offset when canceling the sole item on page 2 and surfaces 409 inside AttemptDrawer", async () => {
+    const fixture = createSixNodeClusterFixture();
+    let tasksState: Task[] = Array.from({ length: 21 }, (_, idx) => ({
+      ...fixture.tasks[0]!,
+      task_id: `10000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`,
+      name: `paged-job-${idx + 1}`,
+      status: "QUEUED",
+      wait_reason: "WAITING_FOR_GPU_CAPACITY",
+      assigned_node_id: null,
+      gpu_indices: [],
+    }));
+    const seenOffsets: number[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url, "http://localhost");
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (parsed.pathname === "/api/v1/cluster/summary") {
+        return jsonResponse(fixture.summary);
+      }
+      if (parsed.pathname === "/api/v1/nodes") {
+        return jsonResponse({ items: fixture.nodes });
+      }
+      if (parsed.pathname === "/api/v1/tasks" && method === "GET") {
+        const limit = Number(parsed.searchParams.get("limit") ?? "20");
+        const offset = Number(parsed.searchParams.get("offset") ?? "0");
+        seenOffsets.push(offset);
+        return jsonResponse({
+          items: tasksState.slice(offset, offset + limit),
+          total: tasksState.length,
+        });
+      }
+      if (parsed.pathname === `/api/v1/tasks/${tasksState[0]?.task_id}` && method === "GET") {
+        return jsonResponse({ ...tasksState[0]!, attempts: [] });
+      }
+      if (parsed.pathname.endsWith("/cancel") && method === "POST") {
+        const id = parsed.pathname.split("/")[4];
+        if (id === tasksState[0]?.task_id) {
+          return jsonResponse({ code: "STATE_CONFLICT", message: "task already completed" }, 409);
+        }
+        tasksState = tasksState.filter((t) => t.task_id !== id);
+        return jsonResponse({ ...fixture.tasks[0]!, task_id: id ?? "", status: "CANCELED" });
+      }
+      return jsonResponse({ code: "NOT_FOUND", message: "missing" }, 404);
+    });
+
+    const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
+    render(<WorkbenchApp queryClient={createTestQueryClient()} pollIntervalMs={false} />);
+
+    expect(await screen.findByText("paged-job-1")).toBeInTheDocument();
+
+    // Navigate to page 2 (offset=20) and cancel the 21st item -> clamps back to page 1 (offset=0)
+    await user.click(screen.getByTitle("2"));
+    const page2Text = await screen.findByText("paged-job-21");
+    const page2Row = page2Text.closest("tr") as HTMLElement;
+    await user.click(within(page2Row).getByText("取消"));
+    const confirmCancel = await screen.findByText("确认取消");
+    await user.click(confirmCancel.closest("button") ?? confirmCancel);
+
+    expect(await screen.findByText("paged-job-1")).toBeInTheDocument();
+    expect(seenOffsets.at(-1)).toBe(0);
+
+    // Open AttemptDrawer on paged-job-1 and trigger 409 on Cancel -> error shown inside drawer
+    await user.click(screen.getByRole("button", { name: "paged-job-1" }));
+    const drawer = await screen.findByRole("dialog");
+    await user.click(within(drawer).getByRole("button", { name: "取消任务" }));
+    const drawerConfirmBtn = await screen.findByRole("button", { name: "确认取消" });
+    await user.click(drawerConfirmBtn);
+
+    const drawerErr = await within(drawer).findByTestId("attempt-drawer-action-error");
+    expect(drawerErr).toHaveTextContent("请求状态冲突 (409)");
   });
 });

@@ -29,11 +29,7 @@ import { extractFlavorOptions } from "../utils/schedulingPreview";
 import { formatWaitReason } from "../utils/waitReason";
 
 export type TaskStatusFilter = "ALL" | TaskStatus;
-
-export interface PendingTaskAction {
-  taskId: string;
-  action: "cancel" | "complete";
-}
+export type PendingTaskActionsMap = Readonly<Record<string, "cancel" | "complete" | undefined>>;
 
 export interface TaskTableProps {
   tasks: readonly Task[];
@@ -41,7 +37,7 @@ export interface TaskTableProps {
   nodes: readonly Node[];
   params: ListTasksParams;
   isLoading: boolean;
-  pendingAction: PendingTaskAction | null;
+  pendingActions: PendingTaskActionsMap;
   onParamsChange: (next: ListTasksParams) => void;
   onSelectTask: (taskId: string) => void;
   onCancelTask: (task: Task) => Promise<void>;
@@ -98,7 +94,7 @@ export function TaskTable({
   nodes,
   params,
   isLoading,
-  pendingAction,
+  pendingActions,
   onParamsChange,
   onSelectTask,
   onCancelTask,
@@ -289,10 +285,10 @@ export function TaskTable({
       render: (_value, task) => {
         const canCancel = task.status === "QUEUED" || task.status === "RUNNING";
         const canComplete = task.status === "RUNNING";
-        const isCanceling =
-          pendingAction?.taskId === task.task_id && pendingAction.action === "cancel";
-        const isCompleting =
-          pendingAction?.taskId === task.task_id && pendingAction.action === "complete";
+        const activeAction = pendingActions[task.task_id];
+        const isCanceling = activeAction === "cancel";
+        const isCompleting = activeAction === "complete";
+        const hasPendingMutation = activeAction !== undefined;
 
         return (
           <Space
@@ -315,12 +311,14 @@ export function TaskTable({
                 description="任务将转为已完成状态并立即释放所占用的 GPU 卡槽。"
                 okText="确认完成"
                 cancelText="返回"
+                disabled={hasPendingMutation}
                 onConfirm={() => onCompleteTask(task)}
               >
                 <Button
                   type="text"
                   size="small"
                   loading={isCompleting}
+                  disabled={hasPendingMutation && !isCompleting}
                   style={{ paddingInline: 6 }}
                 >
                   提前完成
@@ -333,6 +331,7 @@ export function TaskTable({
                 description="取消后将停止排队或中止运行并回收 GPU 资源。"
                 okText="确认取消"
                 cancelText="返回"
+                disabled={hasPendingMutation}
                 okButtonProps={{ danger: true }}
                 onConfirm={() => onCancelTask(task)}
               >
@@ -341,6 +340,7 @@ export function TaskTable({
                   danger
                   size="small"
                   loading={isCanceling}
+                  disabled={hasPendingMutation && !isCanceling}
                   style={{ paddingInline: 6 }}
                 >
                   取消
@@ -364,27 +364,33 @@ export function TaskTable({
 
       <div className="wb-table-panel">
         <div className="wb-table-toolbar">
-          <Segmented<TaskStatusFilter>
-            aria-label="按任务状态筛选"
-            value={activeStatus}
-            onChange={(val) => {
-              onParamsChange({
-                ...params,
-                status: val === "ALL" ? undefined : val,
-                offset: 0,
-              });
-            }}
-            options={STATUS_OPTIONS}
-          />
+          <div className="wb-status-filter-scroll">
+            <Segmented<TaskStatusFilter>
+              aria-label="按任务状态筛选"
+              value={activeStatus}
+              onChange={(val) => {
+                const trimmedDraft = searchDraft.trim();
+                onParamsChange({
+                  ...params,
+                  status: val === "ALL" ? undefined : val,
+                  q: trimmedDraft.length > 0 ? trimmedDraft : undefined,
+                  offset: 0,
+                });
+              }}
+              options={STATUS_OPTIONS}
+            />
+          </div>
 
           <div className="wb-table-filters">
             <Select
               aria-label="按硬件规格筛选"
               value={params.flavor ?? ""}
               onChange={(val) => {
+                const trimmedDraft = searchDraft.trim();
                 onParamsChange({
                   ...params,
                   flavor: val.length > 0 ? val : undefined,
+                  q: trimmedDraft.length > 0 ? trimmedDraft : undefined,
                   offset: 0,
                 });
               }}

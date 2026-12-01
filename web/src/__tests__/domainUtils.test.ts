@@ -64,6 +64,25 @@ describe("Domain utilities: wait reasons, scheduling preview, and run progress",
     // Distinct flavors sorted by maxTotalGPUs DESC
     const flavors = extractFlavorOptions(nodes);
     expect(flavors.map((f) => f.flavor)).toEqual(["gpu-8x", "gpu-4x", "gpu-2x"]);
+
+    // Loading/error empty node states never falsely claim 422 no_nodes
+    expect(
+      evaluateSchedulingPreview({ gpuCount: 1, flavor: "", nodes: [], isNodesLoading: true }).kind,
+    ).toBe("loading_nodes");
+    expect(
+      evaluateSchedulingPreview({ gpuCount: 1, flavor: "", nodes: [], isNodesError: true }).kind,
+    ).toBe("loading_nodes");
+    expect(evaluateSchedulingPreview({ gpuCount: 1, flavor: "", nodes: [] }).kind).toBe("no_nodes");
+
+    // Reserved node with sufficient free GPUs (node-h100-02 has 6 free, node-h100-01 has 4 free)
+    // reports reservation lock rather than missing free GPUs
+    const reservedPreview = evaluateSchedulingPreview({
+      gpuCount: 6,
+      flavor: "gpu-8x",
+      nodes,
+    });
+    expect(reservedPreview.kind).toBe("queued_wait_capacity");
+    expect(reservedPreview.title).toContain("排空预留锁定");
   });
 
   it("clamps running task progress at 99% once elapsed time reaches run_duration_sec", () => {

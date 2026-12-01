@@ -419,6 +419,12 @@
   color: var(--text-muted);
 }
 
+.wb-slot-tile--reserved {
+  background-color: var(--state-warning-bg);
+  border: 1px dashed var(--state-warning-border);
+  color: var(--state-warning-fg);
+}
+
 .wb-slot-tile--unavailable {
   background-color: var(--bg-surface-hover);
   border: 1px dashed var(--border-subtle);
@@ -491,6 +497,12 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.wb-status-filter-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .wb-table-filters {

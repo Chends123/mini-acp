@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { Alert, App as AntApp, Button, ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
@@ -9,7 +9,7 @@ import { ClusterKPIBar } from "./components/ClusterKPIBar";
 import { NodeSlotGrid } from "./components/NodeSlotGrid";
 import { SubmitTaskDrawer } from "./components/SubmitTaskDrawer";
 import { TaskTable } from "./components/TaskTable";
-import type { PendingTaskAction } from "./components/TaskTable";
+import type { PendingTaskActionsMap } from "./components/TaskTable";
 import { WorkbenchHeader } from "./components/WorkbenchHeader";
 import {
   createWorkbenchQueryClient,
@@ -18,6 +18,7 @@ import {
   useCompleteTask,
   useNodes,
   useTasks,
+  workbenchKeys,
 } from "./hooks/useWorkbenchData";
 import { describeApiError } from "./utils/formatters";
 import "./styles/tokens.css";
@@ -31,6 +32,7 @@ export interface WorkbenchProps {
 
 function WorkbenchView({ pollIntervalMs = 2000 }: WorkbenchProps) {
   const { message } = AntApp.useApp();
+  const queryClient = useQueryClient();
 
   const [submitOpen, setSubmitOpen] = useState(false);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -38,10 +40,13 @@ function WorkbenchView({ pollIntervalMs = 2000 }: WorkbenchProps) {
     limit: 20,
     offset: 0,
   });
-  const [pendingAction, setPendingAction] = useState<PendingTaskAction | null>(null);
-  const [actionError, setActionError] = useState<{ title: string; description: string } | null>(
-    null,
-  );
+  const [pendingActions, setPendingActions] = useState<PendingTaskActionsMap>({});
+  const pendingTasksRef = useRef<Set<string>>(new Set());
+  const [actionError, setActionError] = useState<{
+    taskId?: string;
+    title: string;
+    description: string;
+  } | null>(null);
 
   const summaryQuery = useClusterSummary(pollIntervalMs);
   const nodesQuery = useNodes(pollIntervalMs);
@@ -53,6 +58,25 @@ function WorkbenchView({ pollIntervalMs = 2000 }: WorkbenchProps) {
   const nodes = useMemo(() => nodesQuery.data?.items ?? [], [nodesQuery.data]);
   const tasks = useMemo(() => tasksQuery.data?.items ?? [], [tasksQuery.data]);
   const totalTasks = tasksQuery.data?.total ?? 0;
+
+  useEffect(() => {
+    if (tasksQuery.isLoading || tasksQuery.isPlaceholderData || !tasksQuery.data) {
+      return;
+    }
+    const limit = taskParams.limit ?? 20;
+    const offset = taskParams.offset ?? 0;
+    const total = tasksQuery.data.total;
+    if (offset > 0 && offset >= total) {
+      const clampedOffset = total === 0 ? 0 : Math.floor((total - 1) / limit) * limit;
+      setTaskParams((prev) => ({ ...prev, offset: clampedOffset }));
+    }
+  }, [
+    tasksQuery.isLoading,
+    tasksQuery.isPlaceholderData,
+    tasksQuery.data,
+    taskParams.limit,
+    taskParams.offset,
+  ]);
 
   const lastSyncedAt = useMemo(() => {
     const timestamps = [
@@ -72,36 +96,70 @@ function WorkbenchView({ pollIntervalMs = 2000 }: WorkbenchProps) {
 
   const handleCancelTask = useCallback(
     async (task: Task) => {
+      if (pendingTasksRef.current.has(task.task_id)) {
+        return;
+      }
+      pendingTasksRef.current.add(task.task_id);
       setActionError(null);
-      setPendingAction({ taskId: task.task_id, action: "cancel" });
+      setPendingActions((prev) => ({ ...prev, [task.task_id]: "cancel" }));
       try {
         await cancelTaskMutation.mutateAsync(task.task_id);
         message.success(`已取消任务 ${task.name}`);
       } catch (err) {
         const info = describeApiError(err);
-        setActionError({ title: info.title, description: info.description });
+        setActionError({
+          taskId: task.task_id,
+          title: info.title,
+          description: info.description,
+        });
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: workbenchKeys.taskDetail(task.task_id) }),
+          queryClient.invalidateQueries({ queryKey: workbenchKeys.tasksAll }),
+        ]);
       } finally {
-        setPendingAction(null);
+        pendingTasksRef.current.delete(task.task_id);
+        setPendingActions((prev) => {
+          const next = { ...prev };
+          delete next[task.task_id];
+          return next;
+        });
       }
     },
-    [cancelTaskMutation, message],
+    [cancelTaskMutation, message, queryClient],
   );
 
   const handleCompleteTask = useCallback(
     async (task: Task) => {
+      if (pendingTasksRef.current.has(task.task_id)) {
+        return;
+      }
+      pendingTasksRef.current.add(task.task_id);
       setActionError(null);
-      setPendingAction({ taskId: task.task_id, action: "complete" });
+      setPendingActions((prev) => ({ ...prev, [task.task_id]: "complete" }));
       try {
         await completeTaskMutation.mutateAsync(task.task_id);
         message.success(`已提前完成任务 ${task.name}`);
       } catch (err) {
         const info = describeApiError(err);
-        setActionError({ title: info.title, description: info.description });
+        setActionError({
+          taskId: task.task_id,
+          title: info.title,
+          description: info.description,
+        });
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: workbenchKeys.taskDetail(task.task_id) }),
+          queryClient.invalidateQueries({ queryKey: workbenchKeys.tasksAll }),
+        ]);
       } finally {
-        setPendingAction(null);
+        pendingTasksRef.current.delete(task.task_id);
+        setPendingActions((prev) => {
+          const next = { ...prev };
+          delete next[task.task_id];
+          return next;
+        });
       }
     },
-    [completeTaskMutation, message],
+    [completeTaskMutation, message, queryClient],
   );
 
   const handleTaskCreated = useCallback(
@@ -164,7 +222,7 @@ function WorkbenchView({ pollIntervalMs = 2000 }: WorkbenchProps) {
           nodes={nodes}
           params={taskParams}
           isLoading={tasksQuery.isLoading}
-          pendingAction={pendingAction}
+          pendingActions={pendingActions}
           onParamsChange={setTaskParams}
           onSelectTask={(taskId) => setSelectedTaskId(taskId)}
           onCancelTask={handleCancelTask}
@@ -175,6 +233,8 @@ function WorkbenchView({ pollIntervalMs = 2000 }: WorkbenchProps) {
       <SubmitTaskDrawer
         open={submitOpen}
         nodes={nodes}
+        isNodesLoading={nodesQuery.isLoading}
+        isNodesError={nodesQuery.isError}
         onClose={() => setSubmitOpen(false)}
         onCreated={handleTaskCreated}
       />
@@ -182,7 +242,11 @@ function WorkbenchView({ pollIntervalMs = 2000 }: WorkbenchProps) {
       <AttemptDrawer
         taskId={selectedTaskId}
         pollIntervalMs={pollIntervalMs}
-        pendingAction={pendingAction}
+        pendingActions={pendingActions}
+        actionError={
+          selectedTaskId !== null && actionError?.taskId === selectedTaskId ? actionError : null
+        }
+        onClearActionError={() => setActionError(null)}
         onClose={() => setSelectedTaskId(null)}
         onCancelTask={handleCancelTask}
         onCompleteTask={handleCompleteTask}

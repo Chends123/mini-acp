@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Alert, Button, Drawer, Input, InputNumber, Segmented, Select, Space } from "antd";
+import { isApiError } from "../api/client";
 import type { CreateTaskRequest, Node, Priority, Task } from "../api/client";
 import { useCreateTask } from "../hooks/useWorkbenchData";
 import { describeApiError, generateIdempotencyKey } from "../utils/formatters";
@@ -8,6 +9,8 @@ import { evaluateSchedulingPreview, extractFlavorOptions } from "../utils/schedu
 export interface SubmitTaskDrawerProps {
   open: boolean;
   nodes: readonly Node[];
+  isNodesLoading?: boolean;
+  isNodesError?: boolean;
   onClose: () => void;
   onCreated: (task: Task) => void;
 }
@@ -15,34 +18,72 @@ export interface SubmitTaskDrawerProps {
 const GPU_PRESETS = [1, 2, 4, 8] as const;
 const DURATION_PRESETS = [15, 30, 60, 180] as const;
 const CUSTOM_DURATION_VALUE = "custom";
+const MAX_GPU_COUNT = 2147483647;
 
-export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTaskDrawerProps) {
+interface PendingIdempotentAttempt {
+  canonicalPayloadJson: string;
+  idempotencyKey: string;
+}
+
+function serializeCanonicalPayload(req: CreateTaskRequest): string {
+  return JSON.stringify({
+    name: req.name,
+    gpu_count: req.gpu_count,
+    flavor: req.flavor ?? "",
+    priority: req.priority ?? 1,
+    run_duration_sec: req.run_duration_sec ?? 30,
+  });
+}
+
+export function SubmitTaskDrawer({
+  open,
+  nodes,
+  isNodesLoading = false,
+  isNodesError = false,
+  onClose,
+  onCreated,
+}: SubmitTaskDrawerProps) {
   const [name, setName] = useState("");
   const [gpuCount, setGpuCount] = useState<number>(1);
   const [flavor, setFlavor] = useState<string>("");
   const [priority, setPriority] = useState<Priority>(1);
   const [runDurationSec, setRunDurationSec] = useState<number>(30);
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
+  const [draftKey, setDraftKey] = useState<string>(() => generateIdempotencyKey());
+  const [pendingAttempt, setPendingAttempt] = useState<PendingIdempotentAttempt | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [hasServerError, setHasServerError] = useState(false);
+  const inFlightRef = useRef(false);
 
   const createTaskMutation = useCreateTask();
+  const isSubmitting = createTaskMutation.isPending;
 
-  useEffect(() => {
-    if (open) {
-      setIdempotencyKey(generateIdempotencyKey());
-      setValidationError(null);
-      setHasServerError(false);
-      createTaskMutation.reset();
-    }
-    // Reset only when drawer transitions open state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  const currentCanonicalJson = useMemo(
+    () =>
+      serializeCanonicalPayload({
+        name: name.trim(),
+        gpu_count: gpuCount,
+        flavor,
+        priority,
+        run_duration_sec: runDurationSec,
+      }),
+    [name, gpuCount, flavor, priority, runDurationSec],
+  );
+
+  const effectiveIdempotencyKey =
+    pendingAttempt !== null && pendingAttempt.canonicalPayloadJson === currentCanonicalJson
+      ? pendingAttempt.idempotencyKey
+      : draftKey;
 
   const flavorOptions = useMemo(() => extractFlavorOptions(nodes), [nodes]);
   const preview = useMemo(
-    () => evaluateSchedulingPreview({ gpuCount, flavor, nodes }),
-    [gpuCount, flavor, nodes],
+    () =>
+      evaluateSchedulingPreview({
+        gpuCount,
+        flavor,
+        nodes,
+        isNodesLoading,
+        isNodesError,
+      }),
+    [gpuCount, flavor, nodes, isNodesLoading, isNodesError],
   );
 
   const maxCompatibleForHint = useMemo(() => {
@@ -51,41 +92,49 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
   }, [nodes, flavor]);
 
   const handleFieldChange = (updater: () => void) => {
+    if (inFlightRef.current) {
+      return;
+    }
     updater();
     setValidationError(null);
-    if (hasServerError) {
-      // Regenerate idempotency key after modifying payload following an error response.
-      setIdempotencyKey(generateIdempotencyKey());
-      setHasServerError(false);
+    if (createTaskMutation.isError) {
       createTaskMutation.reset();
     }
   };
 
   const resetForm = () => {
+    if (inFlightRef.current) {
+      return;
+    }
     setName("");
     setGpuCount(1);
     setFlavor("");
     setPriority(1);
     setRunDurationSec(30);
-    setIdempotencyKey(generateIdempotencyKey());
+    setPendingAttempt(null);
+    setDraftKey(generateIdempotencyKey());
     setValidationError(null);
-    setHasServerError(false);
     createTaskMutation.reset();
   };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (inFlightRef.current || createTaskMutation.isPending) {
+      return;
+    }
+
     const trimmedName = name.trim();
-    if (trimmedName.length === 0) {
+    const runeCount = Array.from(trimmedName).length;
+    if (runeCount === 0) {
       setValidationError("请输入任务名称（1 至 128 个非空白字符）。");
       return;
     }
-    if (trimmedName.length > 128) {
+    if (runeCount > 128) {
       setValidationError("任务名称长度不能超过 128 个字符。");
       return;
     }
-    if (!Number.isInteger(gpuCount) || gpuCount < 1 || gpuCount > 32) {
-      setValidationError("申请 GPU 数量需为 1 至 32 之间的整数。");
+    if (!Number.isInteger(gpuCount) || gpuCount < 1 || gpuCount > MAX_GPU_COUNT) {
+      setValidationError("申请 GPU 数量需为不小于 1 的有效整数。");
       return;
     }
     if (!Number.isInteger(runDurationSec) || runDurationSec < 1 || runDurationSec > 86400) {
@@ -102,26 +151,49 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
       priority,
       run_duration_sec: runDurationSec,
     };
+    const canonicalPayloadJson = serializeCanonicalPayload(payload);
+    const keyToSubmit =
+      pendingAttempt !== null && pendingAttempt.canonicalPayloadJson === canonicalPayloadJson
+        ? pendingAttempt.idempotencyKey
+        : draftKey;
+
+    inFlightRef.current = true;
+    setPendingAttempt({
+      canonicalPayloadJson,
+      idempotencyKey: keyToSubmit,
+    });
+    if (keyToSubmit === draftKey) {
+      setDraftKey(generateIdempotencyKey());
+    }
 
     try {
       const created = await createTaskMutation.mutateAsync({
         req: payload,
-        idempotencyKey,
+        idempotencyKey: keyToSubmit,
       });
+      inFlightRef.current = false;
       resetForm();
       onCreated(created);
       onClose();
-    } catch {
-      setHasServerError(true);
+    } catch (err) {
+      inFlightRef.current = false;
+      // HTTP 409 IDEMPOTENCY_MISMATCH permanently binds that key to another payload on the server;
+      // rotate immediately so retrying the current form does not stay wedged on the conflicting key.
+      if (isApiError(err) && err.status === 409) {
+        setPendingAttempt(null);
+        setDraftKey(generateIdempotencyKey());
+      }
     }
   };
 
   const previewAlertType =
     preview.kind === "immediate_fit"
       ? "success"
-      : preview.kind === "inadmissible" || preview.kind === "no_nodes"
-        ? "error"
-        : "warning";
+      : preview.kind === "loading_nodes"
+        ? "info"
+        : preview.kind === "inadmissible" || preview.kind === "no_nodes"
+          ? "error"
+          : "warning";
 
   const durationPresetValue: number | typeof CUSTOM_DURATION_VALUE = (
     DURATION_PRESETS as readonly number[]
@@ -147,7 +219,14 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
     <Drawer
       title="新建训练 / 推理任务"
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (!isSubmitting) {
+          onClose();
+        }
+      }}
+      closable={!isSubmitting}
+      maskClosable={!isSubmitting}
+      keyboard={!isSubmitting}
       width={540}
       destroyOnClose={false}
       footer={
@@ -159,18 +238,18 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
             gap: 12,
           }}
         >
-          <Button onClick={resetForm} disabled={createTaskMutation.isPending}>
+          <Button onClick={resetForm} disabled={isSubmitting}>
             重置表单
           </Button>
           <Space>
-            <Button onClick={onClose} disabled={createTaskMutation.isPending}>
+            <Button onClick={onClose} disabled={isSubmitting}>
               取消
             </Button>
             <Button
               type="primary"
               htmlType="submit"
               form="submit-task-form"
-              loading={createTaskMutation.isPending}
+              loading={isSubmitting}
             >
               提交任务
             </Button>
@@ -193,7 +272,7 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
           <Input
             id="task-name-input"
             value={name}
-            maxLength={128}
+            disabled={isSubmitting}
             placeholder="例如：qwen2-7b-sft-run01"
             onChange={(e) => handleFieldChange(() => setName(e.target.value))}
           />
@@ -223,6 +302,7 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
                     className="wb-gpu-preset-input"
                     value={preset}
                     checked={selected}
+                    disabled={isSubmitting}
                     onChange={() => handleFieldChange(() => setGpuCount(preset))}
                   />
                   <span className="wb-gpu-preset-count tabular-nums">
@@ -240,13 +320,14 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
               htmlFor="gpu-count-custom"
               style={{ fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}
             >
-              自定义卡数 (1 - 32)
+              自定义卡数
             </label>
             <InputNumber
               id="gpu-count-custom"
               min={1}
-              max={32}
+              max={MAX_GPU_COUNT}
               precision={0}
+              disabled={isSubmitting}
               value={gpuCount}
               onChange={(val) => {
                 if (typeof val === "number" && Number.isFinite(val)) {
@@ -268,6 +349,7 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
           <Select
             id="task-flavor-select"
             aria-label="硬件规格 (Flavor)"
+            disabled={isSubmitting}
             value={flavor}
             onChange={(val) => handleFieldChange(() => setFlavor(val))}
             style={{ width: "100%" }}
@@ -288,6 +370,7 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
           <div style={{ fontWeight: 600, marginBottom: 6 }}>调度优先级</div>
           <Segmented<Priority>
             block
+            disabled={isSubmitting}
             value={priority}
             onChange={(val) => handleFieldChange(() => setPriority(val))}
             options={[
@@ -305,6 +388,7 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
           <div style={{ fontWeight: 600, marginBottom: 6 }}>模拟运行时长</div>
           <div className="wb-duration-row">
             <Segmented<number | typeof CUSTOM_DURATION_VALUE>
+              disabled={isSubmitting}
               value={durationPresetValue}
               onChange={(val) => {
                 if (typeof val === "number") {
@@ -325,6 +409,7 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
                 min={1}
                 max={86400}
                 precision={0}
+                disabled={isSubmitting}
                 value={runDurationSec}
                 onChange={(val) => {
                   if (typeof val === "number" && Number.isFinite(val)) {
@@ -378,8 +463,12 @@ export function SubmitTaskDrawer({ open, nodes, onClose, onCreated }: SubmitTask
 
         <div className="wb-idempotency-row">
           <span>幂等保护键 (Idempotency-Key)</span>
-          <span className="mono-text" title={idempotencyKey} data-testid="idempotency-key-display">
-            {idempotencyKey}
+          <span
+            className="mono-text"
+            title={effectiveIdempotencyKey}
+            data-testid="idempotency-key-display"
+          >
+            {effectiveIdempotencyKey}
           </span>
         </div>
       </form>

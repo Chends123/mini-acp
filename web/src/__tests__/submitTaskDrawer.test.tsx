@@ -196,4 +196,103 @@ describe("SubmitTaskDrawer live preview, Idempotency-Key submission, and server 
     // Newly created task appears in refreshed table
     expect(await screen.findByText("qwen2-sft-clean")).toBeInTheDocument();
   });
+
+  it("preserves Idempotency-Key across network failure + trailing space or close/reopen, rotates after 409, and supports >32 GPUs", async () => {
+    const cluster = createFourGpuClusterFixture();
+    const user = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
+
+    let callNo = 0;
+    const seenPosts: Array<{ key: string | null; body: CreateTaskRequest }> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url, "http://localhost");
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (parsed.pathname === "/api/v1/cluster/summary") {
+        return jsonResponse(cluster.summary);
+      }
+      if (parsed.pathname === "/api/v1/nodes") {
+        return jsonResponse({ items: cluster.nodes });
+      }
+      if (parsed.pathname === "/api/v1/tasks" && method === "GET") {
+        return jsonResponse({ items: cluster.tasks, total: cluster.tasks.length });
+      }
+      if (parsed.pathname === "/api/v1/tasks" && method === "POST") {
+        callNo += 1;
+        const headers = new Headers(init?.headers);
+        const body = JSON.parse(String(init?.body ?? "{}")) as CreateTaskRequest;
+        seenPosts.push({ key: headers.get("Idempotency-Key"), body });
+
+        if (callNo === 1 || callNo === 2) {
+          throw new TypeError("Failed to fetch");
+        }
+        if (callNo === 3) {
+          return jsonResponse({ code: "IDEMPOTENCY_MISMATCH", message: "key conflict" }, 409);
+        }
+
+        const created: Task = {
+          task_id: "88888888-8888-4888-8888-888888888888",
+          name: body.name,
+          gpu_count: body.gpu_count,
+          flavor: body.flavor ?? "",
+          priority: body.priority ?? 1,
+          run_duration_sec: body.run_duration_sec ?? 30,
+          status: "QUEUED",
+          wait_reason: "WAITING_FOR_SCHEDULER",
+          assigned_node_id: null,
+          gpu_indices: [],
+          current_attempt: 0,
+          max_retries: 3,
+          created_at: new Date().toISOString(),
+          started_at: null,
+          finished_at: null,
+          updated_at: new Date().toISOString(),
+        };
+        return jsonResponse(created, 201);
+      }
+      return jsonResponse({ code: "NOT_FOUND", message: "Not found" }, 404);
+    });
+
+    render(<WorkbenchApp queryClient={createTestQueryClient()} pollIntervalMs={false} />);
+    await screen.findByTestId("node-card-node-a");
+
+    await user.click(screen.getByRole("button", { name: /新建训练 \/ 推理任务/ }));
+    let drawer = await screen.findByRole("dialog");
+
+    const nameInput = within(drawer).getByLabelText(/任务名称/);
+    const customGpuInput = within(drawer).getByLabelText("自定义卡数");
+    await user.clear(customGpuInput);
+    await user.type(customGpuInput, "40");
+    await user.type(nameInput, "𠮷".repeat(65));
+
+    // Attempt 1: network error -> records pendingAttempt key K1
+    await user.click(within(drawer).getByRole("button", { name: "提交任务" }));
+    await within(drawer).findByTestId("submit-server-error");
+    const k1 = seenPosts[0]?.key;
+    expect(k1).toMatch(UUID_V4_PATTERN);
+    expect(seenPosts[0]?.body.gpu_count).toBe(40);
+    expect(Array.from(seenPosts[0]?.body.name ?? "")).toHaveLength(65);
+
+    // Attempt 2: append trailing space + close & reopen drawer -> canonical payload unchanged, MUST reuse K1
+    await user.type(nameInput, " ");
+    await user.click(within(drawer).getByRole("button", { name: "取消" }));
+    await user.click(screen.getByRole("button", { name: /新建训练 \/ 推理任务/ }));
+    drawer = await screen.findByRole("dialog");
+    await user.click(within(drawer).getByRole("button", { name: "提交任务" }));
+    await within(drawer).findByTestId("submit-server-error");
+    expect(seenPosts[1]?.key).toBe(k1);
+
+    // Attempt 3: receives 409 -> rotates key so Attempt 4 without field edits uses fresh K2 != K1
+    await user.click(within(drawer).getByRole("button", { name: "提交任务" }));
+    await within(drawer).findByTestId("submit-server-error");
+    expect(seenPosts[2]?.key).toBe(k1);
+
+    await user.click(within(drawer).getByRole("button", { name: "提交任务" }));
+    await waitFor(() => {
+      expect(seenPosts).toHaveLength(4);
+    });
+    expect(seenPosts[3]?.key).toMatch(UUID_V4_PATTERN);
+    expect(seenPosts[3]?.key).not.toBe(k1);
+  });
 });

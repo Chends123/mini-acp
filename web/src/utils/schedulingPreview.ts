@@ -12,6 +12,11 @@ export interface FlavorOption {
 
 export type SchedulingPreview =
   | {
+      kind: "loading_nodes";
+      title: string;
+      description: string;
+    }
+  | {
       kind: "no_nodes";
       title: string;
       description: string;
@@ -71,11 +76,27 @@ export function evaluateSchedulingPreview(input: {
   gpuCount: number;
   flavor: string;
   nodes: readonly Node[];
+  isNodesLoading?: boolean;
+  isNodesError?: boolean;
 }): SchedulingPreview {
-  const { gpuCount, flavor, nodes } = input;
+  const { gpuCount, flavor, nodes, isNodesLoading = false, isNodesError = false } = input;
   const trimmedFlavor = flavor.trim();
 
   if (nodes.length === 0) {
+    if (isNodesLoading) {
+      return {
+        kind: "loading_nodes",
+        title: "正在同步集群节点拓扑...",
+        description: "正在读取计算节点容量与空闲卡槽，您可直接填写并提交任务，由服务端执行准入校验。",
+      };
+    }
+    if (isNodesError) {
+      return {
+        kind: "loading_nodes",
+        title: "暂时无法读取集群节点列表",
+        description: "本地预览暂不可用，提交任务后将由服务端直接校验硬件规格与单机算力上限。",
+      };
+    }
     return {
       kind: "no_nodes",
       title: "当前集群尚未注册 GPU 节点",
@@ -156,11 +177,27 @@ export function evaluateSchedulingPreview(input: {
     (max, node) => (node.free_gpus > max ? node.free_gpus : max),
     0,
   );
+  const maxUnreservedFreeGPUs = readyCompatibleNodes.reduce((max, node) => {
+    if (node.reserved_for_task_id !== null) {
+      return max;
+    }
+    return node.free_gpus > max ? node.free_gpus : max;
+  }, 0);
+
+  if (maxReadyFreeGPUs >= gpuCount && maxUnreservedFreeGPUs < gpuCount) {
+    return {
+      kind: "queued_wait_capacity",
+      title: `兼容空闲卡已被排空预留锁定，提交后将进入排队`,
+      description: `现有 ${readyCompatibleNodes.length} 个可用兼容节点，满足 ${gpuCount} 卡空闲的节点当前已被更高分排队任务排空预留锁定（未锁定节点单机最大空闲 ${maxUnreservedFreeGPUs} 卡）。入队后将按优先级与等待时间线性老化排队。`,
+      readyCompatibleCount: readyCompatibleNodes.length,
+      maxReadyFreeGPUs,
+    };
+  }
 
   return {
     kind: "queued_wait_capacity",
     title: `当前无单机同时空闲 ${gpuCount} 卡，提交后将进入排队并触发防饥饿老化 / 排空预留`,
-    description: `现有 ${readyCompatibleNodes.length} 个可用兼容节点（当前单机最大空闲 ${maxReadyFreeGPUs} 卡，或节点已被排空预留）。入队后调度器将按优先级与等待时间线性老化，并在需要时锁定合适节点排空预留。`,
+    description: `现有 ${readyCompatibleNodes.length} 个可用兼容节点（当前单机最大空闲 ${maxReadyFreeGPUs} 卡）。入队后调度器将按优先级与等待时间线性老化，并在需要时锁定合适节点排空预留。`,
     readyCompatibleCount: readyCompatibleNodes.length,
     maxReadyFreeGPUs,
   };

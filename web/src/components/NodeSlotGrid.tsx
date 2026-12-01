@@ -219,19 +219,24 @@ export function NodeSlotGrid({ nodes, isLoading, onSelectTask }: NodeSlotGridPro
                         }
 
                         const isReady = node.state === "READY";
+                        const isReserved = isReady && node.reserved_for_task_id !== null;
+                        const idleTileClass = !isReady
+                          ? "wb-slot-tile--unavailable"
+                          : isReserved
+                            ? "wb-slot-tile--reserved"
+                            : "wb-slot-tile--idle";
+                        const idleLabel = !isReady
+                          ? "不可调度"
+                          : isReserved
+                            ? "预留锁定中"
+                            : "空闲可用";
                         return (
                           <li key={slot.slot_index} className="wb-slot-item">
-                            <div
-                              className={`wb-slot-tile ${
-                                isReady ? "wb-slot-tile--idle" : "wb-slot-tile--unavailable"
-                              }`}
-                            >
+                            <div className={`wb-slot-tile ${idleTileClass}`}>
                               <div className="wb-slot-top">
                                 <span className="mono-text">GPU #{slot.slot_index}</span>
                               </div>
-                              <div className="wb-slot-idle-label">
-                                {isReady ? "空闲可用" : "不可调度"}
-                              </div>
+                              <div className="wb-slot-idle-label">{idleLabel}</div>
                             </div>
                           </li>
                         );
