@@ -379,10 +379,17 @@
 
 /* Physical GPU Slot Matrix */
 .wb-slot-matrix {
+  list-style: none;
+  margin: 0;
+  padding: 10px 0 0 0;
   display: grid;
   gap: 8px;
-  padding-top: 10px;
   border-top: 1px solid var(--border-subtle);
+}
+
+.wb-slot-item {
+  min-width: 0;
+  display: flex;
 }
 
 .wb-slot-matrix--cols-2 {
@@ -394,6 +401,7 @@
 }
 
 .wb-slot-tile {
+  width: 100%;
   border-radius: var(--radius-sm);
   padding: 8px 10px;
   min-height: 58px;

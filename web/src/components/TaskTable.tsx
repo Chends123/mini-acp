@@ -57,6 +57,41 @@ const STATUS_OPTIONS: Array<{ label: string; value: TaskStatusFilter }> = [
   { label: "FAILED", value: "FAILED" },
 ];
 
+function RunningProgressCell({
+  taskId,
+  startedAt,
+  runDurationSec,
+}: {
+  taskId: string;
+  startedAt: string | null;
+  runDurationSec: number;
+}) {
+  const nowMs = useNowTicker(true, 1000);
+  const progress = computeRunProgress(startedAt, runDurationSec, nowMs);
+
+  return (
+    <div className="wb-progress-cell" data-testid={`task-progress-${taskId}`}>
+      <div className="wb-progress-meta tabular-nums">
+        <span>
+          {progress.isConverging
+            ? "即将完成收敛..."
+            : `${formatDuration(progress.elapsedSec)} / ${formatDuration(runDurationSec)}`}
+        </span>
+        <span>
+          {progress.isConverging ? "99%" : `剩余 ${formatDuration(progress.remainingSec)}`}
+        </span>
+      </div>
+      <Progress
+        percent={progress.percent}
+        size="small"
+        showInfo={false}
+        strokeColor="#1d4ed8"
+        trailColor="#e2e8f0"
+      />
+    </div>
+  );
+}
+
 export function TaskTable({
   tasks,
   total,
@@ -74,12 +109,6 @@ export function TaskTable({
   useEffect(() => {
     setSearchDraft(params.q ?? "");
   }, [params.q]);
-
-  const hasRunningTask = useMemo(
-    () => tasks.some((task) => task.status === "RUNNING"),
-    [tasks],
-  );
-  const nowMs = useNowTicker(hasRunningTask, 1000);
 
   const flavorOptions = useMemo(() => extractFlavorOptions(nodes), [nodes]);
 
@@ -189,27 +218,12 @@ export function TaskTable({
       width: 240,
       render: (_value, task) => {
         if (task.status === "RUNNING") {
-          const progress = computeRunProgress(task.started_at, task.run_duration_sec, nowMs);
           return (
-            <div className="wb-progress-cell" data-testid={`task-progress-${task.task_id}`}>
-              <div className="wb-progress-meta tabular-nums">
-                <span>
-                  {progress.isConverging
-                    ? "即将完成收敛..."
-                    : `${formatDuration(progress.elapsedSec)} / ${formatDuration(task.run_duration_sec)}`}
-                </span>
-                <span>
-                  {progress.isConverging ? "99%" : `剩余 ${formatDuration(progress.remainingSec)}`}
-                </span>
-              </div>
-              <Progress
-                percent={progress.percent}
-                size="small"
-                showInfo={false}
-                strokeColor="#1d4ed8"
-                trailColor="#e2e8f0"
-              />
-            </div>
+            <RunningProgressCell
+              taskId={task.task_id}
+              startedAt={task.started_at}
+              runDurationSec={task.run_duration_sec}
+            />
           );
         }
 
@@ -237,7 +251,7 @@ export function TaskTable({
         if (task.started_at && task.finished_at) {
           return (
             <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
-              耗时 {formatElapsedBetween(task.started_at, task.finished_at, nowMs)}
+              耗时 {formatElapsedBetween(task.started_at, task.finished_at, Date.now())}
             </span>
           );
         }

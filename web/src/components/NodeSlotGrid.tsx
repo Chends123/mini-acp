@@ -188,9 +188,8 @@ export function NodeSlotGrid({ nodes, isLoading, onSelectTask }: NodeSlotGridPro
                       </button>
                     ) : null}
 
-                    <div
+                    <ul
                       className={`wb-slot-matrix ${matrixColsClass}`}
-                      role="list"
                       aria-label={`${node.node_id} GPU 卡槽列表`}
                     >
                       {slots.map((slot) => {
@@ -200,44 +199,44 @@ export function NodeSlotGrid({ nodes, isLoading, onSelectTask }: NodeSlotGridPro
                           const attemptLabel =
                             slot.attempt_no !== null ? `Attempt #${slot.attempt_no}` : "运行中";
                           return (
-                            <button
-                              key={slot.slot_index}
-                              type="button"
-                              role="listitem"
-                              className="wb-slot-tile wb-slot-tile--occupied"
-                              onClick={() => onSelectTask(taskId)}
-                              aria-label={`${node.node_id} GPU #${slot.slot_index} 由 ${displayName} (${attemptLabel}) 占用，点击查看任务详情`}
-                            >
-                              <div className="wb-slot-top">
-                                <span className="mono-text">GPU #{slot.slot_index}</span>
-                                <span className="mono-text">#{slot.attempt_no ?? 1}</span>
-                              </div>
-                              <div className="wb-slot-task" title={displayName}>
-                                {displayName}
-                              </div>
-                            </button>
+                            <li key={slot.slot_index} className="wb-slot-item">
+                              <button
+                                type="button"
+                                className="wb-slot-tile wb-slot-tile--occupied"
+                                onClick={() => onSelectTask(taskId)}
+                                aria-label={`${node.node_id} GPU #${slot.slot_index} 由 ${displayName} (${attemptLabel}) 占用，点击查看任务详情`}
+                              >
+                                <div className="wb-slot-top">
+                                  <span className="mono-text">GPU #{slot.slot_index}</span>
+                                  <span className="mono-text">#{slot.attempt_no ?? 1}</span>
+                                </div>
+                                <div className="wb-slot-task" title={displayName}>
+                                  {displayName}
+                                </div>
+                              </button>
+                            </li>
                           );
                         }
 
                         const isReady = node.state === "READY";
                         return (
-                          <div
-                            key={slot.slot_index}
-                            role="listitem"
-                            className={`wb-slot-tile ${
-                              isReady ? "wb-slot-tile--idle" : "wb-slot-tile--unavailable"
-                            }`}
-                          >
-                            <div className="wb-slot-top">
-                              <span className="mono-text">GPU #{slot.slot_index}</span>
+                          <li key={slot.slot_index} className="wb-slot-item">
+                            <div
+                              className={`wb-slot-tile ${
+                                isReady ? "wb-slot-tile--idle" : "wb-slot-tile--unavailable"
+                              }`}
+                            >
+                              <div className="wb-slot-top">
+                                <span className="mono-text">GPU #{slot.slot_index}</span>
+                              </div>
+                              <div className="wb-slot-idle-label">
+                                {isReady ? "空闲可用" : "不可调度"}
+                              </div>
                             </div>
-                            <div className="wb-slot-idle-label">
-                              {isReady ? "空闲可用" : "不可调度"}
-                            </div>
-                          </div>
+                          </li>
                         );
                       })}
-                    </div>
+                    </ul>
                   </article>
                 );
               })}

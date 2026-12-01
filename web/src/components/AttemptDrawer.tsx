@@ -23,6 +23,17 @@ export interface AttemptDrawerProps {
   onCompleteTask: (task: Task) => Promise<void>;
 }
 
+function LiveElapsedText({
+  startedAt,
+  finishedAt,
+}: {
+  startedAt: string;
+  finishedAt: string | null;
+}) {
+  const nowMs = useNowTicker(finishedAt === null, 1000);
+  return <>耗时 {formatElapsedBetween(startedAt, finishedAt, nowMs)}</>;
+}
+
 export function AttemptDrawer({
   taskId,
   pollIntervalMs,
@@ -33,9 +44,6 @@ export function AttemptDrawer({
 }: AttemptDrawerProps) {
   const detailQuery = useTaskDetail(taskId, pollIntervalMs);
   const detail = detailQuery.data;
-
-  const isActive = detail?.status === "RUNNING" || detail?.status === "QUEUED";
-  const nowMs = useNowTicker(Boolean(taskId && isActive), 1000);
 
   const sortedAttempts = detail
     ? [...detail.attempts].sort((a, b) => a.attempt_no - b.attempt_no)
@@ -249,7 +257,10 @@ export function AttemptDrawer({
                             className="tabular-nums"
                             style={{ fontSize: "var(--text-sm)", color: "var(--text-secondary)" }}
                           >
-                            耗时 {formatElapsedBetween(attempt.started_at, attempt.finished_at, nowMs)}
+                            <LiveElapsedText
+                              startedAt={attempt.started_at}
+                              finishedAt={attempt.finished_at}
+                            />
                           </span>
                         </div>
 

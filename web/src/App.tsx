@@ -202,6 +202,7 @@ export function WorkbenchApp({
   return (
     <ConfigProvider
       locale={zhCN}
+      button={{ autoInsertSpace: false }}
       theme={{
         token: {
           colorPrimary: "#1d4ed8",
