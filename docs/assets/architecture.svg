@@ -1,0 +1,224 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" role="img" aria-labelledby="title desc">
+  <title id="title">Mini-ACP Control-Plane and Data-Plane Architecture</title>
+  <desc id="desc">Four-column architecture showing React 19 UI and Nginx proxy, stateless API server and scheduler replicas, PostgreSQL 16 ACID state store, and Kubernetes controller-manager with KWOK or GPU nodes.</desc>
+  <defs>
+    <style>
+      .title { font: 700 20px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #475569; }
+      .zone-title { font: 700 13px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
+      .box-title { font: 700 12.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
+      .body { font: 400 11px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #334155; }
+      .mono { font: 500 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #1e293b; }
+      .arrow-label { font: 600 10px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #334155; }
+      .pill { font: 600 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #5b21b6; }
+    </style>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="1158" height="658" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="36" class="title">Mini-ACP Control-Plane &amp; Data-Plane Architecture</text>
+  <text x="28" y="56" class="subtitle">Multi-replica Go services backed by PostgreSQL 16 ACID coordination and Kubernetes batch/v1 Job reconciliation</text>
+
+  <!-- Zone 1: Clients & Ingress -->
+  <rect x="24" y="78" width="212" height="556" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
+  <rect x="24" y="78" width="212" height="30" rx="10" fill="#f1f5f9"/>
+  <rect x="24" y="96" width="212" height="12" fill="#f1f5f9"/>
+  <line x1="24" y1="108" x2="236" y2="108" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="38" y="98" class="zone-title">1. Ingress &amp; UI Layer</text>
+
+  <!-- React 19 Workbench -->
+  <rect x="38" y="124" width="184" height="140" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+  <text x="50" y="146" class="box-title">React 19 Workbench</text>
+  <text x="50" y="166" class="body">Ant Design 5 + Vite</text>
+  <text x="50" y="184" class="body">TanStack Query polling</text>
+  <text x="50" y="202" class="body">Node slot grid &amp; KPIs</text>
+  <text x="50" y="220" class="body">Task submit &amp; controls</text>
+  <text x="50" y="238" class="body">Attempt timeline drawer</text>
+  <text x="50" y="255" class="mono">api/openapi.yaml types</text>
+
+  <!-- Arrow React -> Nginx -->
+  <line x1="130" y1="264" x2="130" y2="300" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <text x="140" y="286" class="arrow-label">HTTP/JSON</text>
+
+  <!-- Nginx Proxy -->
+  <rect x="38" y="304" width="184" height="162" rx="8" fill="#f8fafc" stroke="#475569" stroke-width="1.4"/>
+  <text x="50" y="326" class="box-title">Nginx Proxy (web)</text>
+  <text x="50" y="346" class="mono">Listen :8080 (SPA + API)</text>
+  <text x="50" y="364" class="body">Compose (1x): :18080</text>
+  <text x="50" y="382" class="body">GKE (2x): LoadBalancer :80</text>
+  <text x="50" y="400" class="body">Dynamic DNS resolver</text>
+  <text x="50" y="418" class="body">Public GKE admin guard:</text>
+  <text x="50" y="436" class="mono">/api/v1/admin/* -&gt; 403</text>
+  <text x="50" y="454" class="mono">ALLOW_ADMIN_PROXY=false</text>
+
+  <!-- Admin Channel -->
+  <rect x="38" y="494" width="184" height="122" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="50" y="516" class="box-title">Cluster-Internal Admin</text>
+  <text x="50" y="536" class="body">GKE authenticated path:</text>
+  <text x="50" y="554" class="mono">kubectl port-forward</text>
+  <text x="50" y="572" class="mono">svc/api-server :8080</text>
+  <text x="50" y="592" class="body">PATCH node state:</text>
+  <text x="50" y="608" class="mono">READY | CORDONED | DOWN</text>
+
+  <!-- Zone 2: API Server & Scheduler -->
+  <rect x="276" y="78" width="234" height="556" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
+  <rect x="276" y="78" width="234" height="30" rx="10" fill="#f1f5f9"/>
+  <rect x="276" y="96" width="234" height="12" fill="#f1f5f9"/>
+  <line x1="276" y1="108" x2="510" y2="108" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="290" y="98" class="zone-title">2. API &amp; Scheduling Plane</text>
+
+  <!-- 2x api-server -->
+  <rect x="290" y="124" width="206" height="222" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+  <text x="302" y="146" class="box-title">2x api-server (:8080)</text>
+  <text x="302" y="166" class="mono">internal/apiserver</text>
+  <text x="302" y="186" class="body">Stateless Chi HTTP router</text>
+  <text x="302" y="204" class="body">OpenAPI 3.0.3 REST surface</text>
+  <text x="302" y="222" class="body">Idempotency-Key SHA-256</text>
+  <text x="302" y="240" class="body">Static capacity admission</text>
+  <text x="302" y="258" class="body">64 KiB JSON body cap</text>
+  <text x="302" y="276" class="mono">/healthz /readyz /metrics</text>
+  <rect x="302" y="292" width="182" height="40" rx="5" fill="#ffffff" stroke="#93c5fd" stroke-width="1"/>
+  <text x="312" y="309" class="body">Zero client-go imports;</text>
+  <text x="312" y="324" class="body">zero K8s API credentials</text>
+
+  <!-- 2x scheduler -->
+  <rect x="290" y="378" width="206" height="238" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.4"/>
+  <text x="302" y="400" class="box-title">2x scheduler (:8081)</text>
+  <text x="302" y="420" class="mono">internal/policy (pure Go)</text>
+  <text x="302" y="440" class="body">Single-node non-splittable</text>
+  <text x="302" y="458" class="body">128-bit BestFit Binpack</text>
+  <text x="302" y="476" class="body">Linear wait-time aging:</text>
+  <text x="302" y="494" class="mono">P * 60s + WaitSec</text>
+  <text x="302" y="514" class="body">Sticky per-tier drain cap</text>
+  <text x="302" y="532" class="mono">pg_try_advisory_xact_lock</text>
+  <text x="302" y="550" class="mono">  (lock ID 1001)</text>
+  <rect x="302" y="564" width="182" height="38" rx="5" fill="#ffffff" stroke="#fcd34d" stroke-width="1"/>
+  <text x="312" y="581" class="mono">/healthz /readyz /metrics</text>
+  <text x="312" y="595" class="body">Coalesced LISTEN + 2s poll</text>
+
+  <!-- Arrows Zone 1 -> Zone 2 -->
+  <path d="M 222 360 L 254 360 L 254 204 L 286 204" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <path d="M 222 554 L 264 554 L 264 244 L 286 244" fill="none" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arr-rose)"/>
+
+  <!-- Zone 3: PostgreSQL 16 Authoritative State Store -->
+  <rect x="554" y="78" width="252" height="556" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+  <rect x="554" y="78" width="252" height="30" rx="10" fill="#ede9fe"/>
+  <rect x="554" y="96" width="252" height="12" fill="#ede9fe"/>
+  <line x1="554" y1="108" x2="806" y2="108" stroke="#c4b5fd" stroke-width="1"/>
+  <text x="568" y="98" class="zone-title">3. PostgreSQL 16 ACID Store</text>
+
+  <text x="570" y="130" class="box-title">internal/coordinator (:5432)</text>
+  <text x="570" y="148" class="mono">Advisory Locks: 1000 / 1001</text>
+  <text x="570" y="166" class="mono">Channel: LISTEN miniacp_wake</text>
+  <text x="570" y="184" class="mono">Payloads: sched | k8s | both</text>
+
+  <!-- 5 Schema Tables -->
+  <rect x="570" y="200" width="220" height="60" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="580" y="218" class="pill">nodes</text>
+  <text x="580" y="235" class="body">admin_state, k8s_state, state</text>
+  <text x="580" y="250" class="mono">node_epoch, last_k8s_rv</text>
+
+  <rect x="570" y="268" width="220" height="56" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="580" y="286" class="pill">gpu_slots</text>
+  <text x="580" y="303" class="body">1 row per GPU index [0..N-1]</text>
+  <text x="580" y="318" class="mono">PK(node_id, slot_index)</text>
+
+  <rect x="570" y="332" width="220" height="54" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="580" y="350" class="pill">node_reservations</text>
+  <text x="580" y="367" class="body">Sticky per-tier drain lock</text>
+  <text x="580" y="381" class="mono">PK(node_id), UNIQUE(task_id)</text>
+
+  <rect x="570" y="394" width="220" height="74" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="580" y="411" class="pill">tasks</text>
+  <text x="580" y="427" class="body">idempotency_key, payload_hash</text>
+  <text x="580" y="443" class="mono">status, wait_reason</text>
+  <text x="580" y="459" class="mono">current_attempt, max_retries</text>
+
+  <rect x="570" y="476" width="220" height="62" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="580" y="494" class="pill">task_attempts</text>
+  <text x="580" y="511" class="body">job_name, node_epoch, k8s_phase</text>
+  <text x="580" y="527" class="mono">1 RUNNING attempt per task</text>
+
+  <!-- Invariant Footer -->
+  <rect x="570" y="550" width="220" height="66" rx="6" fill="#ecfdf5" stroke="#059669" stroke-width="1.2"/>
+  <text x="580" y="568" class="box-title">Invariant Verification</text>
+  <text x="580" y="585" class="body">Zero physical FKs; verified by</text>
+  <text x="580" y="601" class="mono">miniacp check-invariants</text>
+
+  <!-- Arrows Zone 2 <-> Zone 3 -->
+  <line x1="496" y1="210" x2="550" y2="210" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <line x1="554" y1="242" x2="500" y2="242" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
+  <text x="513" y="202" class="arrow-label">Tx</text>
+  <text x="513" y="258" class="arrow-label">Read</text>
+
+  <line x1="496" y1="470" x2="550" y2="470" stroke="#d97706" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+  <line x1="554" y1="504" x2="500" y2="504" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+  <text x="512" y="462" class="arrow-label">Plan</text>
+  <text x="511" y="520" class="arrow-label">Wake</text>
+
+  <!-- Zone 4: Kubernetes Reconciliation & Data Plane -->
+  <rect x="850" y="78" width="286" height="556" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
+  <rect x="850" y="78" width="286" height="30" rx="10" fill="#f1f5f9"/>
+  <rect x="850" y="96" width="286" height="12" fill="#f1f5f9"/>
+  <line x1="850" y1="108" x2="1136" y2="108" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="864" y="98" class="zone-title">4. Kubernetes Bridge &amp; GPU Nodes</text>
+
+  <!-- 2x controller-manager -->
+  <rect x="866" y="124" width="254" height="162" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
+  <text x="878" y="146" class="box-title">2x controller-manager (:8082)</text>
+  <text x="878" y="166" class="mono">internal/k8sbridge (client-go)</text>
+  <text x="878" y="186" class="body">Lease leader election (15s / 10s)</text>
+  <text x="878" y="204" class="body">Node Informer -&gt; SyncNodeFromK8s</text>
+  <text x="878" y="222" class="body">Job/Pod Informer -&gt; batch/v1 Jobs</text>
+  <text x="878" y="240" class="body">Pre-create stale-read fencing</text>
+  <text x="878" y="258" class="mono">NS: miniacp-workloads</text>
+  <text x="878" y="275" class="mono">/healthz /readyz /metrics</text>
+
+  <!-- Arrows Zone 3 <-> Zone 4 (controller-manager) -->
+  <line x1="806" y1="184" x2="862" y2="184" stroke="#7c3aed" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+  <line x1="866" y1="220" x2="810" y2="220" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-emerald)"/>
+  <text x="814" y="176" class="arrow-label">Wake</text>
+  <text x="814" y="236" class="arrow-label">Sync</text>
+
+  <!-- Arrow controller-manager <-> K8s API -->
+  <line x1="964" y1="286" x2="964" y2="320" stroke="#059669" stroke-width="1.8" marker-end="url(#arr-emerald)"/>
+  <line x1="1024" y1="324" x2="1024" y2="290" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
+  <text x="874" y="309" class="arrow-label">Create/Delete</text>
+  <text x="1032" y="309" class="arrow-label">Watch Events</text>
+
+  <!-- Kubernetes API -->
+  <rect x="866" y="324" width="254" height="114" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+  <text x="878" y="346" class="box-title">Kubernetes API Server</text>
+  <text x="878" y="366" class="mono">miniacp-system: Lease, Control</text>
+  <text x="878" y="384" class="mono">miniacp-workloads: Jobs, Pods</text>
+  <text x="878" y="402" class="body">Least-privilege RBAC per component</text>
+  <text x="878" y="420" class="body">Standard kube-scheduler binding</text>
+
+  <!-- Arrow K8s API <-> Nodes -->
+  <line x1="993" y1="438" x2="993" y2="472" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+  <text x="1004" y="460" class="arrow-label">Bind &amp; Stage</text>
+
+  <!-- KWOK / Physical GPU Nodes -->
+  <rect x="866" y="476" width="254" height="140" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
+  <text x="878" y="498" class="box-title">KWOK / Physical GPU Nodes</text>
+  <text x="878" y="518" class="body">Default 6-node / 28-GPU cluster:</text>
+  <text x="878" y="537" class="mono">2x H100 (gpu-8x) -&gt; 16 GPUs</text>
+  <text x="878" y="555" class="mono">2x A100 (gpu-4x) -&gt;  8 GPUs</text>
+  <text x="878" y="573" class="mono">2x L4   (gpu-2x) -&gt;  4 GPUs</text>
+  <text x="878" y="594" class="body">KWOK Stages or NVIDIA GPU Operator</text>
+  <text x="878" y="609" class="mono">Status.Allocatable["nvidia.com/gpu"]</text>
+</svg>

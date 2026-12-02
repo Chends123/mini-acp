@@ -95,6 +95,16 @@ jobs:
   deploy-manifests:
     name: Deploy Manifests & Scripts
     runs-on: ubuntu-latest
+    services:
+      kwok:
+        image: registry.k8s.io/kwok/cluster:v0.8.0-k8s.v1.34.8
+        ports:
+          - 8080:8080
+        options: >-
+          --health-cmd="wget -q -O /dev/null http://127.0.0.1:8080/readyz"
+          --health-interval=3s
+          --health-timeout=3s
+          --health-retries=30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -112,3 +122,18 @@ jobs:
           kubectl kustomize deploy/k8s/base >/dev/null
           kubectl kustomize deploy/k8s/overlays/local >/dev/null
           kubectl kustomize deploy/k8s/overlays/gke >/dev/null
+
+      - name: Validate production GPU example manifests with server-side strict dry-run
+        run: |
+          kubectl --server=http://127.0.0.1:8080 create namespace gpu-operator
+          kubectl --server=http://127.0.0.1:8080 create namespace miniacp-workloads
+          kubectl apply --dry-run=server --validate=strict --server=http://127.0.0.1:8080 \
+            -f deploy/k8s/production-gpu-examples/
+
+      - name: Validate SVG diagrams as strict XML
+        run: >-
+          python3 -c 'import glob, xml.etree.ElementTree as ET;
+          files = sorted(glob.glob("docs/assets/*.svg"));
+          assert files, "no SVG files found under docs/assets";
+          [ET.parse(f) for f in files];
+          print("Validated SVGs:", ", ".join(files))'
