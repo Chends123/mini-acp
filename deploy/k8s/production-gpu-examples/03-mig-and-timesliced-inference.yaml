@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-mig-inference
+  namespace: miniacp-workloads
+  labels:
+    app.kubernetes.io/name: vllm-mig-inference
+    app.kubernetes.io/part-of: miniacp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vllm-mig-inference
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vllm-mig-inference
+        app.kubernetes.io/part-of: miniacp
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector:
+        nvidia.com/gpu.product: NVIDIA-A100-SXM4-80GB
+        nvidia.com/mig.capable: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Equal
+          value: present
+          effect: NoSchedule
+      containers:
+        - name: inference-server
+          image: vllm/vllm-openai:v0.6.4
+          args:
+            - --model=meta-llama/Llama-3.2-3B-Instruct
+            - --port=8000
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: "4"
+              memory: "16Gi"
+              nvidia.com/mig-1g.10gb: "1"
+            limits:
+              cpu: "4"
+              memory: "16Gi"
+              nvidia.com/mig-1g.10gb: "1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: embedding-timesliced-inference
+  namespace: miniacp-workloads
+  labels:
+    app.kubernetes.io/name: embedding-timesliced-inference
+    app.kubernetes.io/part-of: miniacp
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: embedding-timesliced-inference
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: embedding-timesliced-inference
+        app.kubernetes.io/part-of: miniacp
+    spec:
+      runtimeClassName: nvidia
+      nodeSelector:
+        nvidia.com/gpu.product: NVIDIA-L4
+        nvidia.com/device-plugin.config: l4-inference
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Equal
+          value: present
+          effect: NoSchedule
+      containers:
+        - name: embedding-server
+          image: ghcr.io/huggingface/text-embeddings-inference:1.5
+          args:
+            - --model-id=BAAI/bge-small-en-v1.5
+            - --port=8080
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: "2"
+              memory: "8Gi"
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "2"
+              memory: "8Gi"
+              nvidia.com/gpu: "1"
