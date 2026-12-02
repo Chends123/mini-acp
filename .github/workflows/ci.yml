@@ -91,3 +91,24 @@ jobs:
           pnpm --dir web lint
           pnpm --dir web test
           pnpm --dir web build
+
+  deploy-manifests:
+    name: Deploy Manifests & Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts with bash -n and shellcheck
+        run: |
+          bash -n scripts/*.sh web/docker-entrypoint.d/*.sh
+          shellcheck -x scripts/*.sh web/docker-entrypoint.d/*.sh
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config >/dev/null
+
+      - name: Validate Kustomize base, local, and GKE overlays
+        run: |
+          kubectl kustomize deploy/k8s/base >/dev/null
+          kubectl kustomize deploy/k8s/overlays/local >/dev/null
+          kubectl kustomize deploy/k8s/overlays/gke >/dev/null

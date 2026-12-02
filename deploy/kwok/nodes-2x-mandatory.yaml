@@ -8,9 +8,11 @@ metadata:
     miniacp.io/flavor: gpu-4x
     nvidia.com/gpu.product: NVIDIA-A100-80GB
     kubernetes.io/hostname: node-a
+    node.kubernetes.io/exclude-from-external-load-balancers: "true"
   annotations:
     kwok.x-k8s.io/node: fake
 spec:
+  providerID: kwok://node-a
   taints:
     - key: kwok.x-k8s.io/node
       value: fake
@@ -40,9 +42,11 @@ metadata:
     miniacp.io/flavor: gpu-2x
     nvidia.com/gpu.product: NVIDIA-L4-24GB
     kubernetes.io/hostname: node-b
+    node.kubernetes.io/exclude-from-external-load-balancers: "true"
   annotations:
     kwok.x-k8s.io/node: fake
 spec:
+  providerID: kwok://node-b
   taints:
     - key: kwok.x-k8s.io/node
       value: fake
