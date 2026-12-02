@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scheduler
+  namespace: miniacp-system
+  labels:
+    app.kubernetes.io/name: scheduler
+    app.kubernetes.io/part-of: miniacp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: scheduler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: scheduler
+        app.kubernetes.io/part-of: miniacp
+    spec:
+      serviceAccountName: scheduler
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: scheduler
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: scheduler
+          image: miniacp:local
+          args:
+            - scheduler
+          ports:
+            - name: probe
+              containerPort: 8081
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: miniacp-db
+                  key: DATABASE_URL
+            - name: PROBE_ADDR
+              value: ":8081"
+            - name: POLL_INTERVAL
+              value: "2s"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probe
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probe
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scheduler
+  namespace: miniacp-system
+  labels:
+    app.kubernetes.io/name: scheduler
+    app.kubernetes.io/part-of: miniacp
+spec:
+  clusterIP: None
+  ports:
+    - name: probe
+      port: 8081
+      targetPort: probe
+  selector:
+    app.kubernetes.io/name: scheduler

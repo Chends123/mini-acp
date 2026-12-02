@@ -1,0 +1,102 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller-manager
+  namespace: miniacp-system
+  labels:
+    app.kubernetes.io/name: controller-manager
+    app.kubernetes.io/part-of: miniacp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: controller-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: controller-manager
+        app.kubernetes.io/part-of: miniacp
+    spec:
+      serviceAccountName: controller-manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: controller-manager
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: controller-manager
+          image: miniacp:local
+          args:
+            - controller-manager
+            - --enable-leader-election=true
+            - --lease-namespace=miniacp-system
+            - --workload-namespace=miniacp-workloads
+          ports:
+            - name: probe
+              containerPort: 8082
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: miniacp-db
+                  key: DATABASE_URL
+            - name: PROBE_ADDR
+              value: ":8082"
+            - name: LEASE_NAME
+              value: miniacp-controller-manager
+            - name: RECONCILE_INTERVAL
+              value: "2s"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probe
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probe
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: controller-manager
+  namespace: miniacp-system
+  labels:
+    app.kubernetes.io/name: controller-manager
+    app.kubernetes.io/part-of: miniacp
+spec:
+  clusterIP: None
+  ports:
+    - name: probe
+      port: 8082
+      targetPort: probe
+  selector:
+    app.kubernetes.io/name: controller-manager
