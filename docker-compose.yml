@@ -125,8 +125,9 @@ services:
       dockerfile: Dockerfile
     environment:
       API_UPSTREAM: http://api-server:8080
+      ALLOW_ADMIN_PROXY: "true"
     ports:
-      - "${MINIACP_PORT:-18080}:8080"
+      - "127.0.0.1:${MINIACP_PORT:-18080}:8080"
     depends_on:
       api-server:
         condition: service_healthy

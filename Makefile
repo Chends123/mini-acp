@@ -24,31 +24,40 @@ web-check:
 check: lint test web-check
 
 up:
-	docker compose up -d --build --wait
+	MINIACP_PORT="$(MINIACP_PORT)" docker compose up -d --build --wait
 
 down:
 	docker compose down -v --remove-orphans
 
 demo-cordon:
-	@curl -fsS -X PATCH "$(BASE_URL)/api/v1/admin/nodes/node-a/state" \
+	@command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; exit 1; }
+	@command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
+	@base_url="$(BASE_URL)"; base_url="$${base_url%/}"; \
+	curl -fsS -X PATCH "$${base_url}/api/v1/admin/nodes/node-a/state" \
 		-H 'Content-Type: application/json' \
-		-d '{"state":"CORDONED"}' && printf '\n'
-	@curl -fsS "$(BASE_URL)/api/v1/nodes" | python3 -c 'import json,sys; [print("%-14s state=%-8s free=%d/%d" % (n["node_id"], n["state"], n["free_gpus"], n["total_gpus"])) for n in json.load(sys.stdin)["items"]]'
+		-d '{"state":"CORDONED"}' && printf '\n' && \
+	curl -fsS "$${base_url}/api/v1/nodes" | python3 -c 'import json,sys; [print("%-14s state=%-8s free=%d/%d" % (n["node_id"], n["state"], n["free_gpus"], n["total_gpus"])) for n in json.load(sys.stdin)["items"]]'
 
 demo-failover:
-	@curl -fsS -X PATCH "$(BASE_URL)/api/v1/admin/nodes/node-a/state" \
+	@command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; exit 1; }
+	@command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
+	@base_url="$(BASE_URL)"; base_url="$${base_url%/}"; \
+	curl -fsS -X PATCH "$${base_url}/api/v1/admin/nodes/node-a/state" \
 		-H 'Content-Type: application/json' \
-		-d '{"state":"DOWN"}' && printf '\n'
-	@curl -fsS "$(BASE_URL)/api/v1/nodes" | python3 -c 'import json,sys; [print("%-14s state=%-8s free=%d/%d" % (n["node_id"], n["state"], n["free_gpus"], n["total_gpus"])) for n in json.load(sys.stdin)["items"]]'
+		-d '{"state":"DOWN"}' && printf '\n' && \
+	curl -fsS "$${base_url}/api/v1/nodes" | python3 -c 'import json,sys; [print("%-14s state=%-8s free=%d/%d" % (n["node_id"], n["state"], n["free_gpus"], n["total_gpus"])) for n in json.load(sys.stdin)["items"]]'
 
 demo-recover:
-	@curl -fsS -X PATCH "$(BASE_URL)/api/v1/admin/nodes/node-a/state" \
+	@command -v curl >/dev/null 2>&1 || { echo "curl is required" >&2; exit 1; }
+	@command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
+	@base_url="$(BASE_URL)"; base_url="$${base_url%/}"; \
+	curl -fsS -X PATCH "$${base_url}/api/v1/admin/nodes/node-a/state" \
 		-H 'Content-Type: application/json' \
-		-d '{"state":"READY"}' && printf '\n'
-	@curl -fsS "$(BASE_URL)/api/v1/nodes" | python3 -c 'import json,sys; [print("%-14s state=%-8s free=%d/%d" % (n["node_id"], n["state"], n["free_gpus"], n["total_gpus"])) for n in json.load(sys.stdin)["items"]]'
+		-d '{"state":"READY"}' && printf '\n' && \
+	curl -fsS "$${base_url}/api/v1/nodes" | python3 -c 'import json,sys; [print("%-14s state=%-8s free=%d/%d" % (n["node_id"], n["state"], n["free_gpus"], n["total_gpus"])) for n in json.load(sys.stdin)["items"]]'
 
 e2e:
-	BASE_URL="$(BASE_URL)" ./scripts/e2e-compose.sh
+	MINIACP_PORT="$(MINIACP_PORT)" BASE_URL="$(BASE_URL)" ./scripts/e2e-compose.sh
 
 gke-down:
 	gcloud container clusters delete "$(GKE_CLUSTER)" \

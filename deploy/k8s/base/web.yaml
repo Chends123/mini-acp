@@ -44,6 +44,8 @@ spec:
           env:
             - name: API_UPSTREAM
               value: http://api-server.miniacp-system.svc.cluster.local:8080
+            - name: ALLOW_ADMIN_PROXY
+              value: "true"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

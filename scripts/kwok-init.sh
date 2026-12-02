@@ -42,42 +42,37 @@ done
 
 echo "[kwok-init] Ensuring namespaces miniacp-system and miniacp-workloads..."
 for ns in miniacp-system miniacp-workloads; do
-  kubectl create namespace "${ns}" --dry-run=client -o yaml | kubectl apply -f -
+  if ! kubectl get namespace "${ns}" >/dev/null 2>&1; then
+    kubectl create namespace "${ns}"
+  fi
 done
 
-echo "[kwok-init] Applying virtual GPU nodes from ${NODES_MANIFEST}..."
-kubectl apply -f "${NODES_MANIFEST}"
+echo "[kwok-init] Ensuring virtual GPU nodes from ${NODES_MANIFEST} without overwriting live taints..."
+split_dir="/tmp/kwok-init-nodes"
+rm -rf "${split_dir}"
+mkdir -p "${split_dir}"
+awk -v outdir="${split_dir}" '
+  BEGIN { doc = 0 }
+  /^---[[:space:]]*$/ { doc++; next }
+  {
+    file = sprintf("%s/doc-%02d.yaml", outdir, doc)
+    print > file
+  }
+' "${NODES_MANIFEST}"
 
-# Ensure status.capacity and status.allocatable (including nvidia.com/gpu) are set via the
-# /status subresource so repeated runs and K8s 1.34+ servers never drop GPU capacity.
-node_specs="$(awk '
-  /^---/ {
-    if (name != "" && gpu != "") {
-      print name " " gpu
-    }
-    name = ""
-    gpu = ""
-    next
-  }
-  /^  name:[[:space:]]+/ {
-    name = $2
-    next
-  }
-  /nvidia\.com\/gpu:[[:space:]]+/ {
-    val = $2
-    gsub(/"/, "", val)
-    gpu = val
-    next
-  }
-  END {
-    if (name != "" && gpu != "") {
-      print name " " gpu
-    }
-  }
-' "${NODES_MANIFEST}")"
-
-echo "${node_specs}" | while read -r node_name gpu_count; do
+for doc_file in "${split_dir}"/doc-*.yaml; do
+  [ -f "${doc_file}" ] || continue
+  node_name="$(awk '/^  name:[[:space:]]+/ { print $2; exit }' "${doc_file}")"
+  gpu_count="$(awk '/nvidia\.com\/gpu:[[:space:]]+/ { val = $2; gsub(/"/, "", val); print val; exit }' "${doc_file}")"
   [ -n "${node_name}" ] || continue
+
+  if ! kubectl get node "${node_name}" >/dev/null 2>&1; then
+    echo "[kwok-init] Creating virtual GPU node ${node_name}..."
+    kubectl create -f "${doc_file}"
+  else
+    echo "[kwok-init] Node ${node_name} already exists; preserving live taints and unschedulable state"
+  fi
+
   cur_gpu="$(kubectl get node "${node_name}" -o jsonpath='{.status.allocatable.nvidia\.com/gpu}' 2>/dev/null || true)"
   if [ "${cur_gpu}" != "${gpu_count}" ]; then
     echo "[kwok-init] Patching /status capacity & allocatable (${gpu_count} GPUs) on ${node_name}..."
@@ -86,8 +81,18 @@ echo "${node_specs}" | while read -r node_name gpu_count; do
   fi
 done
 
-echo "[kwok-init] Waiting for all virtual GPU nodes to reach Ready=True..."
-kubectl wait --for=condition=Ready node -l miniacp.io/managed-gpu-node=true --timeout=60s
+echo "[kwok-init] Waiting for non-DOWN virtual GPU nodes to reach Ready=True..."
+for doc_file in "${split_dir}"/doc-*.yaml; do
+  [ -f "${doc_file}" ] || continue
+  node_name="$(awk '/^  name:[[:space:]]+/ { print $2; exit }' "${doc_file}")"
+  [ -n "${node_name}" ] || continue
+  admin_state="$(kubectl get node "${node_name}" -o jsonpath='{.metadata.annotations.miniacp\.io/node-state}' 2>/dev/null || true)"
+  if [ "${admin_state}" = "down" ]; then
+    echo "[kwok-init] Skipping Ready wait on ${node_name} (annotated miniacp.io/node-state=down)"
+    continue
+  fi
+  kubectl wait --for=condition=Ready "node/${node_name}" --timeout=60s
+done
 
 echo "[kwok-init] Virtual GPU cluster initialized:"
 kubectl get nodes -l miniacp.io/managed-gpu-node=true -o custom-columns='NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,FLAVOR:.metadata.labels.miniacp\.io/flavor,GPU:.status.allocatable.nvidia\.com/gpu'

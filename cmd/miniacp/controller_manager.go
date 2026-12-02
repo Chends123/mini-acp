@@ -17,7 +17,6 @@ import (
 	"github.com/Chends123/mini-acp/internal/k8sbridge"
 	"github.com/Chends123/mini-acp/internal/metrics"
 	"github.com/Chends123/mini-acp/internal/policy"
-	"github.com/Chends123/mini-acp/internal/runtime"
 )
 
 // Compile-time check that *metrics.Registry satisfies k8sbridge.Observer without
@@ -80,11 +79,11 @@ func newControllerManagerCmd() *cobra.Command {
 			logger := slog.Default().With("component", "controller-manager")
 			ctx := cmd.Context()
 
-			coord, pool, err := runtime.OpenCoordinator(ctx, databaseURL, coordinator.Config{
+			coord, pool, err := openCoordinatorWithRetry(ctx, databaseURL, coordinator.Config{
 				Policy: policy.Config{
 					MaxReservedPerTier: maxReservedPerTier,
 				},
-			})
+			}, logger)
 			if err != nil {
 				return err
 			}
