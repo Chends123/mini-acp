@@ -1,0 +1,15 @@
+.git
+.github
+.gitignore
+.golangci.yml
+bin/
+coverage.out
+web/node_modules
+web/dist
+*.log
+*.db
+*.sqlite*
+.env
+.env.*
+!.env.example
+.DS_Store
