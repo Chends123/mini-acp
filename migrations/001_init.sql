@@ -1,5 +1,5 @@
--- Authoritative PostgreSQL schema v2 for Mini-ACP.
--- Logical links only; referential invariants are enforced by Coordinator ACID transactions and AssertInvariants.
+-- PostgreSQL schema for Mini-ACP.
+-- Cross-table relations are maintained inside Coordinator transactions and verified by AssertInvariants.
 
 CREATE TABLE IF NOT EXISTS nodes (
     node_id         TEXT PRIMARY KEY CHECK (char_length(btrim(node_id)) > 0),

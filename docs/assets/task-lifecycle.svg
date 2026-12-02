@@ -1,178 +1,87 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 676" width="1160" height="676" role="img" aria-labelledby="title desc">
-  <title id="title">Mini-ACP Task and TaskAttempt State Machine</title>
-  <desc id="desc">State diagrams for Task lifecycle (QUEUED, RUNNING, COMPLETED, CANCELED, FAILED) and TaskAttempt lifecycle (RUNNING, COMPLETED, CANCELED, EVICTED) with retry and fencing gates.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 340" width="840" height="340" role="img" aria-labelledby="title desc">
+  <title id="title">Mini-ACP 任务状态流转图</title>
+  <desc id="desc">展示任务从提交、QUEUED 排队、RUNNING 运行到 COMPLETED、FAILED、CANCELED 终态及故障重排的完整流转路径。</desc>
   <defs>
     <style>
-      .title { font: 700 20px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
-      .subtitle { font: 400 13px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #475569; }
-      .panel-title { font: 700 13.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
-      .state-title { font: 700 13.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #0f172a; }
-      .box-title { font: 700 12.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }
-      .body { font: 400 11px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #334155; }
-      .mono { font: 500 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #1e293b; }
-      .edge { font: 600 10.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #334155; }
-      .edge-rose { font: 600 10.5px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #b91c1c; }
+      .h1 { font: 700 18px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; fill: #0f172a; }
+      .sub { font: 400 13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; fill: #475569; }
+      .st { font: 700 14.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #0f172a; }
+      .b-title { font: 600 14px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; fill: #0f172a; }
+      .b-desc { font: 400 12.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; fill: #334155; }
+      .edge { font: 500 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; fill: #334155; }
+      .edge-red { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; fill: #b91c1c; }
     </style>
-    <marker id="m-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
-    </marker>
-    <marker id="m-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="s-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb"/>
     </marker>
-    <marker id="m-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="s-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669"/>
     </marker>
-    <marker id="m-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="s-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#dc2626"/>
+    </marker>
+    <marker id="s-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
     </marker>
   </defs>
 
-  <!-- Canvas -->
-  <rect x="1" y="1" width="1158" height="674" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="1" y="1" width="838" height="338" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
 
-  <!-- Header -->
-  <text x="28" y="36" class="title">Task &amp; TaskAttempt Lifecycle State Machine</text>
-  <text x="28" y="56" class="subtitle">Authoritative PostgreSQL transitions enforced under advisory lock 1001 with node_epoch and attempt_no fencing</text>
+  <text x="28" y="34" class="h1">任务生命周期与故障重试状态机 (tasks.status)</text>
+  <text x="28" y="55" class="sub">每次分配节点运行会生成一条关联的 task_attempts 记录，默认最多重试 3 次（max_retries = 3）</text>
 
-  <!-- TOP PANEL: Task State Machine -->
-  <rect x="24" y="76" width="1112" height="302" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
-  <rect x="24" y="76" width="1112" height="30" rx="10" fill="#f1f5f9"/>
-  <rect x="24" y="94" width="1112" height="12" fill="#f1f5f9"/>
-  <line x1="24" y1="106" x2="1136" y2="106" stroke="#cbd5e1" stroke-width="1"/>
-  <text x="40" y="96" class="panel-title">Task Lifecycle (tasks.status)</text>
+  <!-- Top Retry Loop -->
+  <path d="M 454 144 L 454 92 L 226 92 L 226 140" fill="none" stroke="#dc2626" stroke-width="1.8" marker-end="url(#s-red)"/>
+  <text x="340" y="83" text-anchor="middle" class="edge-red">节点离线或 Job 失败：当前尝试记为 EVICTED，attempt &lt;= max_retries 时回队重排</text>
 
-  <!-- Ingress Admission -->
-  <rect x="44" y="182" width="176" height="92" rx="8" fill="#f8fafc" stroke="#475569" stroke-width="1.4"/>
-  <text x="56" y="204" class="box-title">POST /api/v1/tasks</text>
-  <text x="56" y="222" class="body">Idempotency-Key check</text>
-  <text x="56" y="239" class="body">Static capacity admission</text>
-  <text x="56" y="256" class="mono">Rejects 400 / 409 / 422</text>
+  <!-- Submit -->
+  <rect x="28" y="152" width="104" height="62" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+  <text x="80" y="178" text-anchor="middle" class="b-title">提交任务</text>
+  <text x="80" y="199" text-anchor="middle" class="b-desc">POST /tasks</text>
 
-  <!-- Arrow Ingress -> QUEUED -->
-  <line x1="220" y1="228" x2="274" y2="228" stroke="#2563eb" stroke-width="1.8" marker-end="url(#m-blue)"/>
-  <text x="246" y="218" text-anchor="middle" class="edge">201</text>
+  <line x1="132" y1="183" x2="156" y2="183" stroke="#2563eb" stroke-width="1.8" marker-end="url(#s-blue)"/>
 
-  <!-- State: QUEUED -->
-  <rect x="278" y="176" width="196" height="104" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
-  <text x="292" y="200" class="state-title">QUEUED</text>
-  <text x="292" y="220" class="body">Assigned node: NULL</text>
-  <text x="292" y="237" class="body">Scored by linear aging</text>
-  <text x="292" y="254" class="mono">DRAINING_RESERVED_NODE</text>
-  <text x="292" y="269" class="mono">WAITING_FOR_GPU_CAPACITY</text>
+  <!-- QUEUED -->
+  <rect x="160" y="144" width="144" height="78" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.8"/>
+  <text x="232" y="173" text-anchor="middle" class="st">QUEUED</text>
+  <text x="232" y="195" text-anchor="middle" class="b-desc">等待空闲 GPU</text>
+  <text x="232" y="212" text-anchor="middle" class="b-desc">或排空预留节点</text>
 
-  <!-- Arrow QUEUED -> RUNNING -->
-  <line x1="474" y1="228" x2="554" y2="228" stroke="#2563eb" stroke-width="1.8" marker-end="url(#m-blue)"/>
-  <text x="514" y="218" text-anchor="middle" class="edge">Binpack fit</text>
-  <text x="514" y="244" text-anchor="middle" class="edge">lock gpu_slots</text>
+  <line x1="304" y1="183" x2="378" y2="183" stroke="#2563eb" stroke-width="1.8" marker-end="url(#s-blue)"/>
+  <text x="341" y="173" text-anchor="middle" class="edge">分配卡槽</text>
 
-  <!-- State: RUNNING -->
-  <rect x="558" y="176" width="212" height="104" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
-  <text x="572" y="200" class="state-title">RUNNING</text>
-  <text x="572" y="220" class="body">Holds N slots on 1 node</text>
-  <text x="572" y="237" class="mono">current_attempt &gt;= 1</text>
-  <text x="572" y="254" class="body">1 RUNNING TaskAttempt</text>
-  <text x="572" y="269" class="body">K8s batch/v1 Job active</text>
+  <!-- RUNNING -->
+  <rect x="382" y="144" width="152" height="78" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="458" y="173" text-anchor="middle" class="st">RUNNING</text>
+  <text x="458" y="195" text-anchor="middle" class="b-desc">独占单节点 N 张卡</text>
+  <text x="458" y="212" text-anchor="middle" class="b-desc">创建 batch/v1 Job</text>
 
-  <!-- Retry Loop Arrow RUNNING -> QUEUED (above boxes, generously sized pill) -->
-  <path d="M 664 176 L 664 136 L 376 136 L 376 172" fill="none" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
-  <rect x="388" y="123" width="264" height="24" rx="5" fill="#fef2f2" stroke="#fca5a5" stroke-width="1"/>
-  <text x="520" y="139" text-anchor="middle" class="edge-rose">Evict &amp; attempt &lt;= max_retries -&gt; Requeue</text>
+  <!-- Terminal 1: COMPLETED -->
+  <rect x="628" y="82" width="184" height="58" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
+  <text x="720" y="107" text-anchor="middle" class="st">COMPLETED</text>
+  <text x="720" y="128" text-anchor="middle" class="b-desc">Job 完成或手动完成，归还卡槽</text>
 
-  <!-- Terminal State: COMPLETED -->
-  <rect x="898" y="122" width="214" height="64" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.8"/>
-  <text x="912" y="145" class="state-title">COMPLETED</text>
-  <text x="912" y="162" class="body">JobComplete or POST /complete</text>
-  <text x="912" y="177" class="body">Releases gpu_slots (idempotent)</text>
+  <!-- Terminal 2: FAILED -->
+  <rect x="628" y="154" width="184" height="58" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.8"/>
+  <text x="720" y="179" text-anchor="middle" class="st">FAILED</text>
+  <text x="720" y="200" text-anchor="middle" class="b-desc">超过最大重试次数，释放卡槽</text>
 
-  <!-- Terminal State: FAILED -->
-  <rect x="898" y="198" width="214" height="64" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.8"/>
-  <text x="912" y="221" class="state-title">FAILED</text>
-  <text x="912" y="238" class="mono">MAX_RETRIES_EXCEEDED</text>
-  <text x="912" y="253" class="body">attempt &gt; max_retries (default 3)</text>
+  <!-- Terminal 3: CANCELED -->
+  <rect x="628" y="226" width="184" height="58" rx="8" fill="#ffffff" stroke="#475569" stroke-width="1.8"/>
+  <text x="720" y="251" text-anchor="middle" class="st">CANCELED</text>
+  <text x="720" y="272" text-anchor="middle" class="b-desc">手动取消，释放预留或卡槽</text>
 
-  <!-- Terminal State: CANCELED -->
-  <rect x="898" y="274" width="214" height="64" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="1.8"/>
-  <text x="912" y="297" class="state-title">CANCELED</text>
-  <text x="912" y="314" class="body">POST /cancel (idempotent)</text>
-  <text x="912" y="329" class="body">Releases reservation or gpu_slots</text>
+  <!-- Arrows RUNNING -> Terminals -->
+  <path d="M 534 162 L 550 162 L 550 111 L 624 111" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#s-green)"/>
+  <text x="587" y="102" text-anchor="middle" class="edge">运行完成</text>
 
-  <!-- Arrows from RUNNING to Terminal States -->
-  <path d="M 770 202 L 826 202 L 826 154 L 894 154" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#m-emerald)"/>
-  <text x="860" y="144" text-anchor="middle" class="edge">Complete</text>
+  <line x1="534" y1="183" x2="624" y2="183" stroke="#dc2626" stroke-width="1.8" marker-end="url(#s-red)"/>
+  <text x="586" y="174" text-anchor="middle" class="edge-red">重试耗尽</text>
 
-  <line x1="770" y1="228" x2="894" y2="228" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
-  <text x="832" y="216" text-anchor="middle" class="edge-rose">Retries exhausted</text>
+  <path d="M 534 204 L 574 204 L 574 244 L 624 244" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#s-slate)"/>
+  <text x="599" y="235" text-anchor="middle" class="edge">取消</text>
 
-  <path d="M 770 256 L 826 256 L 826 296 L 894 296" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#m-slate)"/>
-  <text x="860" y="286" text-anchor="middle" class="edge">Cancel</text>
-
-  <!-- Arrow from QUEUED -> CANCELED routed cleanly along bottom with zero crossings -->
-  <path d="M 376 280 L 376 356 L 866 356 L 866 322 L 894 322" fill="none" stroke="#475569" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#m-slate)"/>
-  <text x="621" y="348" text-anchor="middle" class="edge">Cancel while QUEUED (clears node_reservations)</text>
-
-  <!-- BOTTOM PANEL: TaskAttempt State Machine -->
-  <rect x="24" y="396" width="1112" height="260" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
-  <rect x="24" y="396" width="1112" height="30" rx="10" fill="#f1f5f9"/>
-  <rect x="24" y="414" width="1112" height="12" fill="#f1f5f9"/>
-  <line x1="24" y1="426" x2="1136" y2="426" stroke="#cbd5e1" stroke-width="1"/>
-  <text x="40" y="416" class="panel-title">TaskAttempt Lifecycle &amp; Fencing (task_attempts.status)</text>
-
-  <!-- Attempt Creation -->
-  <rect x="44" y="492" width="194" height="96" rx="8" fill="#f8fafc" stroke="#475569" stroke-width="1.4"/>
-  <text x="56" y="514" class="box-title">Scheduler Placement</text>
-  <text x="56" y="533" class="mono">attempt_no = n + 1</text>
-  <text x="56" y="550" class="mono">job-&lt;32hex&gt;-a&lt;n&gt;</text>
-  <text x="56" y="567" class="mono">node_epoch captured</text>
-  <text x="56" y="582" class="body">Lowest free gpu_indices[]</text>
-
-  <!-- Arrow Creation -> Attempt RUNNING -->
-  <line x1="238" y1="540" x2="294" y2="540" stroke="#2563eb" stroke-width="1.8" marker-end="url(#m-blue)"/>
-
-  <!-- Attempt RUNNING -->
-  <rect x="298" y="484" width="236" height="112" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8"/>
-  <text x="312" y="508" class="state-title">Attempt: RUNNING</text>
-  <text x="312" y="528" class="mono">k8s_phase: Pending -&gt; Running</text>
-  <text x="312" y="546" class="body">Partial unique index enforces</text>
-  <text x="312" y="561" class="body">&lt;= 1 RUNNING attempt per task</text>
-  <text x="312" y="581" class="body">controller-manager reconciles Job</text>
-
-  <!-- Attempt Terminal: COMPLETED -->
-  <rect x="632" y="440" width="242" height="60" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
-  <text x="646" y="462" class="state-title">COMPLETED</text>
-  <text x="646" y="479" class="mono">CompleteTask(&amp;attemptNo)</text>
-  <text x="646" y="493" class="body">k8s_phase: Succeeded</text>
-
-  <!-- Attempt Terminal: CANCELED -->
-  <rect x="632" y="512" width="242" height="60" rx="8" fill="#f1f5f9" stroke="#475569" stroke-width="1.6"/>
-  <text x="646" y="534" class="state-title">CANCELED</text>
-  <text x="646" y="551" class="body">CancelTask releases slots</text>
-  <text x="646" y="565" class="body">Controller deletes orphan Job</text>
-
-  <!-- Attempt Terminal: EVICTED -->
-  <rect x="632" y="584" width="242" height="60" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
-  <text x="646" y="606" class="state-title">EVICTED</text>
-  <text x="646" y="623" class="mono">NODE_FAILURE | NODE_CAPACITY_SHRANK</text>
-  <text x="646" y="637" class="body">or FailOrRetryAttempt(JobFailed)</text>
-
-  <!-- Arrows Attempt RUNNING -> Terminals -->
-  <path d="M 534 512 L 584 512 L 584 470 L 628 470" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#m-emerald)"/>
-  <line x1="534" y1="542" x2="628" y2="542" stroke="#475569" stroke-width="1.8" marker-end="url(#m-slate)"/>
-  <path d="M 534 570 L 584 570 L 584 614 L 628 614" fill="none" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
-
-  <!-- Rightmost Box: Fencing & Retry Gate -->
-  <rect x="914" y="440" width="202" height="204" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
-  <text x="928" y="464" class="box-title">Fencing &amp; Retry Gate</text>
-  <text x="928" y="486" class="body">Every bridge callback checks</text>
-  <text x="928" y="502" class="mono">attempt_no == current</text>
-  <text x="928" y="520" class="body">Stale callbacks from evicted</text>
-  <text x="928" y="536" class="body">attempts become safe no-ops.</text>
-  <line x1="928" y1="552" x2="1102" y2="552" stroke="#c4b5fd" stroke-width="1"/>
-  <text x="928" y="572" class="body">On EVICTED:</text>
-  <text x="928" y="590" class="mono">n &lt;= max_retries:</text>
-  <text x="928" y="605" class="body">  Requeue -&gt; Attempt n+1</text>
-  <text x="928" y="622" class="mono">n &gt; max_retries:</text>
-  <text x="928" y="637" class="body">  Mark task FAILED</text>
-
-  <!-- Arrow EVICTED -> Retry Gate -->
-  <line x1="874" y1="614" x2="910" y2="614" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
+  <!-- Bottom Cancel Path -->
+  <path d="M 232 222 L 232 302 L 596 302 L 596 266 L 624 266" fill="none" stroke="#475569" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#s-slate)"/>
+  <text x="414" y="320" text-anchor="middle" class="edge">排队期间取消任务（若已锁定预留节点则一并释放）</text>
 </svg>
