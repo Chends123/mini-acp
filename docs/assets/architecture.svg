@@ -56,10 +56,10 @@
 
   <!-- Nginx Proxy -->
   <rect x="38" y="304" width="184" height="162" rx="8" fill="#f8fafc" stroke="#475569" stroke-width="1.4"/>
-  <text x="50" y="326" class="box-title">Nginx Proxy (2x web)</text>
+  <text x="50" y="326" class="box-title">Nginx Proxy (web)</text>
   <text x="50" y="346" class="mono">Listen :8080 (SPA + API)</text>
-  <text x="50" y="364" class="body">Local Compose: :18080</text>
-  <text x="50" y="382" class="body">GKE: LoadBalancer :80</text>
+  <text x="50" y="364" class="body">Compose (1x): :18080</text>
+  <text x="50" y="382" class="body">GKE (2x): LoadBalancer :80</text>
   <text x="50" y="400" class="body">Dynamic DNS resolver</text>
   <text x="50" y="418" class="body">Public GKE admin guard:</text>
   <text x="50" y="436" class="mono">/api/v1/admin/* -&gt; 403</text>
@@ -127,25 +127,26 @@
   <text x="570" y="184" class="mono">Payloads: sched | k8s | both</text>
 
   <!-- 5 Schema Tables -->
-  <rect x="570" y="200" width="220" height="62" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <rect x="570" y="200" width="220" height="60" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
   <text x="580" y="218" class="pill">nodes</text>
   <text x="580" y="235" class="body">admin_state, k8s_state, state</text>
-  <text x="580" y="251" class="mono">node_epoch, last_k8s_rv</text>
+  <text x="580" y="250" class="mono">node_epoch, last_k8s_rv</text>
 
-  <rect x="570" y="272" width="220" height="58" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
-  <text x="580" y="290" class="pill">gpu_slots</text>
-  <text x="580" y="307" class="body">1 row per GPU index [0..N-1]</text>
-  <text x="580" y="322" class="mono">PK(node_id, slot_index)</text>
+  <rect x="570" y="268" width="220" height="56" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="580" y="286" class="pill">gpu_slots</text>
+  <text x="580" y="303" class="body">1 row per GPU index [0..N-1]</text>
+  <text x="580" y="318" class="mono">PK(node_id, slot_index)</text>
 
-  <rect x="570" y="340" width="220" height="54" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
-  <text x="580" y="358" class="pill">node_reservations</text>
-  <text x="580" y="375" class="body">Sticky per-tier drain lock</text>
-  <text x="580" y="389" class="mono">PK(node_id), UNIQUE(task_id)</text>
+  <rect x="570" y="332" width="220" height="54" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="580" y="350" class="pill">node_reservations</text>
+  <text x="580" y="367" class="body">Sticky per-tier drain lock</text>
+  <text x="580" y="381" class="mono">PK(node_id), UNIQUE(task_id)</text>
 
-  <rect x="570" y="404" width="220" height="62" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
-  <text x="580" y="422" class="pill">tasks</text>
-  <text x="580" y="439" class="body">idempotency_key, payload_hash</text>
-  <text x="580" y="455" class="mono">status, wait_reason, attempt</text>
+  <rect x="570" y="394" width="220" height="74" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+  <text x="580" y="411" class="pill">tasks</text>
+  <text x="580" y="427" class="body">idempotency_key, payload_hash</text>
+  <text x="580" y="443" class="mono">status, wait_reason</text>
+  <text x="580" y="459" class="mono">current_attempt, max_retries</text>
 
   <rect x="570" y="476" width="220" height="62" rx="6" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
   <text x="580" y="494" class="pill">task_attempts</text>

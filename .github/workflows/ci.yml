@@ -123,10 +123,12 @@ jobs:
           kubectl kustomize deploy/k8s/overlays/local >/dev/null
           kubectl kustomize deploy/k8s/overlays/gke >/dev/null
 
-      - name: Validate production GPU example manifests with kubectl dry-run
-        run: >-
-          kubectl apply --dry-run=client --server=http://127.0.0.1:8080
-          -f deploy/k8s/production-gpu-examples/
+      - name: Validate production GPU example manifests with server-side strict dry-run
+        run: |
+          kubectl --server=http://127.0.0.1:8080 create namespace gpu-operator
+          kubectl --server=http://127.0.0.1:8080 create namespace miniacp-workloads
+          kubectl apply --dry-run=server --validate=strict --server=http://127.0.0.1:8080 \
+            -f deploy/k8s/production-gpu-examples/
 
       - name: Validate SVG diagrams as strict XML
         run: >-

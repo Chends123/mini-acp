@@ -84,32 +84,31 @@
   <text x="912" y="162" class="body">JobComplete or POST /complete</text>
   <text x="912" y="177" class="body">Releases gpu_slots (idempotent)</text>
 
-  <!-- Terminal State: CANCELED -->
-  <rect x="898" y="198" width="214" height="64" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="1.8"/>
-  <text x="912" y="221" class="state-title">CANCELED</text>
-  <text x="912" y="238" class="body">POST /cancel (idempotent)</text>
-  <text x="912" y="253" class="body">Releases reservation or gpu_slots</text>
-
   <!-- Terminal State: FAILED -->
-  <rect x="898" y="274" width="214" height="64" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.8"/>
-  <text x="912" y="297" class="state-title">FAILED</text>
-  <text x="912" y="314" class="mono">MAX_RETRIES_EXCEEDED</text>
-  <text x="912" y="329" class="body">attempt &gt; max_retries (default 3)</text>
+  <rect x="898" y="198" width="214" height="64" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.8"/>
+  <text x="912" y="221" class="state-title">FAILED</text>
+  <text x="912" y="238" class="mono">MAX_RETRIES_EXCEEDED</text>
+  <text x="912" y="253" class="body">attempt &gt; max_retries (default 3)</text>
+
+  <!-- Terminal State: CANCELED -->
+  <rect x="898" y="274" width="214" height="64" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="1.8"/>
+  <text x="912" y="297" class="state-title">CANCELED</text>
+  <text x="912" y="314" class="body">POST /cancel (idempotent)</text>
+  <text x="912" y="329" class="body">Releases reservation or gpu_slots</text>
 
   <!-- Arrows from RUNNING to Terminal States -->
   <path d="M 770 202 L 826 202 L 826 154 L 894 154" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#m-emerald)"/>
-  <text x="858" y="146" text-anchor="middle" class="edge">Complete</text>
+  <text x="860" y="144" text-anchor="middle" class="edge">Complete</text>
 
-  <line x1="770" y1="226" x2="894" y2="226" stroke="#475569" stroke-width="1.8" marker-end="url(#m-slate)"/>
-  <text x="832" y="218" text-anchor="middle" class="edge">Cancel</text>
+  <line x1="770" y1="228" x2="894" y2="228" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
+  <text x="832" y="216" text-anchor="middle" class="edge-rose">Retries exhausted</text>
 
-  <path d="M 770 256 L 818 256 L 818 306 L 894 306" fill="none" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
-  <text x="844" y="290" text-anchor="middle" class="edge-rose">Retries</text>
-  <text x="844" y="302" text-anchor="middle" class="edge-rose">exhausted</text>
+  <path d="M 770 256 L 826 256 L 826 296 L 894 296" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#m-slate)"/>
+  <text x="860" y="286" text-anchor="middle" class="edge">Cancel</text>
 
-  <!-- Arrow from QUEUED -> CANCELED routed cleanly along bottom well below FAILED arrow -->
-  <path d="M 376 280 L 376 356 L 876 356 L 876 244 L 894 244" fill="none" stroke="#475569" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#m-slate)"/>
-  <text x="626" y="349" text-anchor="middle" class="edge">Cancel while QUEUED (clears node_reservations)</text>
+  <!-- Arrow from QUEUED -> CANCELED routed cleanly along bottom with zero crossings -->
+  <path d="M 376 280 L 376 356 L 866 356 L 866 322 L 894 322" fill="none" stroke="#475569" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#m-slate)"/>
+  <text x="621" y="348" text-anchor="middle" class="edge">Cancel while QUEUED (clears node_reservations)</text>
 
   <!-- BOTTOM PANEL: TaskAttempt State Machine -->
   <rect x="24" y="396" width="1112" height="260" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.4"/>
@@ -122,7 +121,7 @@
   <rect x="44" y="492" width="194" height="96" rx="8" fill="#f8fafc" stroke="#475569" stroke-width="1.4"/>
   <text x="56" y="514" class="box-title">Scheduler Placement</text>
   <text x="56" y="533" class="mono">attempt_no = n + 1</text>
-  <text x="56" y="550" class="mono">job-&lt;uuid&gt;-a&lt;n&gt;</text>
+  <text x="56" y="550" class="mono">job-&lt;32hex&gt;-a&lt;n&gt;</text>
   <text x="56" y="567" class="mono">node_epoch captured</text>
   <text x="56" y="582" class="body">Lowest free gpu_indices[]</text>
 
@@ -138,27 +137,27 @@
   <text x="312" y="581" class="body">controller-manager reconciles Job</text>
 
   <!-- Attempt Terminal: COMPLETED -->
-  <rect x="646" y="440" width="224" height="60" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
-  <text x="660" y="462" class="state-title">COMPLETED</text>
-  <text x="660" y="479" class="mono">CompleteTask(&amp;attemptNo)</text>
-  <text x="660" y="493" class="body">k8s_phase: Succeeded</text>
+  <rect x="632" y="440" width="242" height="60" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+  <text x="646" y="462" class="state-title">COMPLETED</text>
+  <text x="646" y="479" class="mono">CompleteTask(&amp;attemptNo)</text>
+  <text x="646" y="493" class="body">k8s_phase: Succeeded</text>
 
   <!-- Attempt Terminal: CANCELED -->
-  <rect x="646" y="512" width="224" height="60" rx="8" fill="#f1f5f9" stroke="#475569" stroke-width="1.6"/>
-  <text x="660" y="534" class="state-title">CANCELED</text>
-  <text x="660" y="551" class="body">CancelTask releases slots</text>
-  <text x="660" y="565" class="body">Controller deletes orphan Job</text>
+  <rect x="632" y="512" width="242" height="60" rx="8" fill="#f1f5f9" stroke="#475569" stroke-width="1.6"/>
+  <text x="646" y="534" class="state-title">CANCELED</text>
+  <text x="646" y="551" class="body">CancelTask releases slots</text>
+  <text x="646" y="565" class="body">Controller deletes orphan Job</text>
 
   <!-- Attempt Terminal: EVICTED -->
-  <rect x="646" y="584" width="224" height="60" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
-  <text x="660" y="606" class="state-title">EVICTED</text>
-  <text x="660" y="623" class="mono">NODE_FAILURE | SHRANK</text>
-  <text x="660" y="637" class="body">or FailOrRetryAttempt(JobFailed)</text>
+  <rect x="632" y="584" width="242" height="60" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+  <text x="646" y="606" class="state-title">EVICTED</text>
+  <text x="646" y="623" class="mono">NODE_FAILURE | NODE_CAPACITY_SHRANK</text>
+  <text x="646" y="637" class="body">or FailOrRetryAttempt(JobFailed)</text>
 
   <!-- Arrows Attempt RUNNING -> Terminals -->
-  <path d="M 534 512 L 590 512 L 590 470 L 642 470" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#m-emerald)"/>
-  <line x1="534" y1="542" x2="642" y2="542" stroke="#475569" stroke-width="1.8" marker-end="url(#m-slate)"/>
-  <path d="M 534 570 L 590 570 L 590 614 L 642 614" fill="none" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
+  <path d="M 534 512 L 584 512 L 584 470 L 628 470" fill="none" stroke="#059669" stroke-width="1.8" marker-end="url(#m-emerald)"/>
+  <line x1="534" y1="542" x2="628" y2="542" stroke="#475569" stroke-width="1.8" marker-end="url(#m-slate)"/>
+  <path d="M 534 570 L 584 570 L 584 614 L 628 614" fill="none" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
 
   <!-- Rightmost Box: Fencing & Retry Gate -->
   <rect x="914" y="440" width="202" height="204" rx="8" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.5"/>
@@ -175,5 +174,5 @@
   <text x="928" y="637" class="body">  Mark task FAILED</text>
 
   <!-- Arrow EVICTED -> Retry Gate -->
-  <line x1="870" y1="614" x2="910" y2="614" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
+  <line x1="874" y1="614" x2="910" y2="614" stroke="#dc2626" stroke-width="1.8" marker-end="url(#m-rose)"/>
 </svg>

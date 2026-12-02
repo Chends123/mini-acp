@@ -15,6 +15,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -28,6 +29,77 @@ const (
 	nvidiaGPUResource     = corev1.ResourceName("nvidia.com/gpu")
 	nvidiaMIG1g10gb       = corev1.ResourceName("nvidia.com/mig-1g.10gb")
 )
+
+// devicePluginConfigV1 mirrors the NVIDIA k8s-device-plugin api/config/v1 schema
+// used in ConfigMap/time-slicing-config so invalid sharing blocks (such as replicas < 2)
+// or unknown fields are caught deterministically in unit tests.
+type devicePluginConfigV1 struct {
+	Version string `yaml:"version"`
+	Flags   struct {
+		MIGStrategy string `yaml:"migStrategy"`
+	} `yaml:"flags"`
+	Sharing *struct {
+		TimeSlicing *struct {
+			RenameByDefault            bool `yaml:"renameByDefault"`
+			FailRequestsGreaterThanOne bool `yaml:"failRequestsGreaterThanOne"`
+			Resources                  []struct {
+				Name     string `yaml:"name"`
+				Replicas int    `yaml:"replicas"`
+			} `yaml:"resources"`
+		} `yaml:"timeSlicing"`
+	} `yaml:"sharing"`
+}
+
+// migPartedConfigV1 mirrors the NVIDIA mig-parted v1 schema used in ConfigMap/mig-parted-config.
+type migPartedConfigV1 struct {
+	Version    string                      `yaml:"version"`
+	MIGConfigs map[string][]migSpecEntryV1 `yaml:"mig-configs"`
+}
+
+type migSpecEntryV1 struct {
+	Devices    any            `yaml:"devices"`
+	MIGEnabled bool           `yaml:"mig-enabled"`
+	MIGDevices map[string]int `yaml:"mig-devices"`
+}
+
+func decodeStrictYAML(t *testing.T, contextLabel string, raw string, out any) {
+	t.Helper()
+	dec := yaml.NewDecoder(strings.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(out); err != nil {
+		t.Fatalf("%s: strict YAML decode failed: %v", contextLabel, err)
+	}
+}
+
+func validateDevicePluginProfile(t *testing.T, key string, raw string) devicePluginConfigV1 {
+	t.Helper()
+	var cfg devicePluginConfigV1
+	decodeStrictYAML(t, "time-slicing-config["+key+"]", raw, &cfg)
+	if cfg.Version != "v1" {
+		t.Errorf("time-slicing-config[%s]: version = %q, want v1", key, cfg.Version)
+	}
+	switch cfg.Flags.MIGStrategy {
+	case "none", "single", "mixed":
+	default:
+		t.Errorf("time-slicing-config[%s]: invalid migStrategy %q", key, cfg.Flags.MIGStrategy)
+	}
+	if cfg.Sharing != nil && cfg.Sharing.TimeSlicing != nil {
+		ts := cfg.Sharing.TimeSlicing
+		if len(ts.Resources) == 0 {
+			t.Errorf("time-slicing-config[%s]: sharing.timeSlicing.resources must not be empty", key)
+		}
+		for _, r := range ts.Resources {
+			if strings.TrimSpace(r.Name) == "" {
+				t.Errorf("time-slicing-config[%s]: resource name must not be empty", key)
+			}
+			// Upstream NVIDIA k8s-device-plugin api/config/v1 rejects replicas < 2.
+			if r.Replicas < 2 {
+				t.Errorf("time-slicing-config[%s]: resource %s replicas = %d, upstream requires >= 2", key, r.Name, r.Replicas)
+			}
+		}
+	}
+	return cfg
+}
 
 func decodeK8sDocuments(t *testing.T, relFile string) []runtime.Object {
 	t.Helper()
@@ -84,13 +156,17 @@ func assertValidGPUWorkloadPodSpec(
 
 	hasGPUToleration := false
 	for _, tol := range podSpec.Tolerations {
-		if tol.Key == "nvidia.com/gpu" && tol.Effect == corev1.TaintEffectNoSchedule {
+		if tol.Key != "nvidia.com/gpu" || tol.Effect != corev1.TaintEffectNoSchedule {
+			continue
+		}
+		if tol.Operator == corev1.TolerationOpExists ||
+			((tol.Operator == "" || tol.Operator == corev1.TolerationOpEqual) && tol.Value == "present") {
 			hasGPUToleration = true
 			break
 		}
 	}
 	if !hasGPUToleration {
-		t.Errorf("%s: missing nvidia.com/gpu NoSchedule toleration", label)
+		t.Errorf("%s: missing matching nvidia.com/gpu=present:NoSchedule toleration", label)
 	}
 
 	if len(podSpec.Containers) == 0 {
@@ -143,6 +219,8 @@ func TestProductionGPUOperatorAndSharingConfig(t *testing.T) {
 		hasTimeSlicing  bool
 		hasMIGParted    bool
 		hasNode         bool
+		profiles        map[string]devicePluginConfigV1
+		exampleNode     *corev1.Node
 	)
 
 	for _, obj := range objs {
@@ -162,23 +240,56 @@ func TestProductionGPUOperatorAndSharingConfig(t *testing.T) {
 			}
 			switch res.Name {
 			case "time-slicing-config":
-				var parsed map[string]any
-				if err := yaml.Unmarshal([]byte(res.Data["l4-inference"]), &parsed); err != nil {
-					t.Fatalf("parse time-slicing-config[l4-inference]: %v", err)
+				profiles = make(map[string]devicePluginConfigV1, len(res.Data))
+				for key, raw := range res.Data {
+					profiles[key] = validateDevicePluginProfile(t, key, raw)
 				}
-				if parsed["version"] != "v1" {
-					t.Errorf("time-slicing-config[l4-inference] version = %v, want v1", parsed["version"])
+				anyCfg, ok := profiles["any"]
+				if !ok {
+					t.Fatalf("time-slicing-config missing 'any' profile")
+				}
+				if anyCfg.Flags.MIGStrategy != "none" || anyCfg.Sharing != nil {
+					t.Errorf("time-slicing-config[any] must use migStrategy=none with nil sharing, got %+v", anyCfg)
+				}
+				migMixedCfg, ok := profiles["mig-mixed"]
+				if !ok {
+					t.Fatalf("time-slicing-config missing 'mig-mixed' profile")
+				}
+				if migMixedCfg.Flags.MIGStrategy != "mixed" || migMixedCfg.Sharing != nil {
+					t.Errorf("time-slicing-config[mig-mixed] must use migStrategy=mixed with nil sharing, got %+v", migMixedCfg)
+				}
+				l4Cfg, ok := profiles["l4-inference"]
+				if !ok {
+					t.Fatalf("time-slicing-config missing 'l4-inference' profile")
+				}
+				if l4Cfg.Sharing == nil || l4Cfg.Sharing.TimeSlicing == nil || !l4Cfg.Sharing.TimeSlicing.FailRequestsGreaterThanOne {
+					t.Errorf("time-slicing-config[l4-inference] must set failRequestsGreaterThanOne=true")
+				}
+				if len(l4Cfg.Sharing.TimeSlicing.Resources) != 1 || l4Cfg.Sharing.TimeSlicing.Resources[0].Replicas != 4 {
+					t.Errorf("time-slicing-config[l4-inference] expected 4 replicas, got %+v", l4Cfg.Sharing.TimeSlicing.Resources)
 				}
 				hasTimeSlicing = true
+
 			case "mig-parted-config":
-				var parsed map[string]any
-				if err := yaml.Unmarshal([]byte(res.Data["config.yaml"]), &parsed); err != nil {
-					t.Fatalf("parse mig-parted-config[config.yaml]: %v", err)
+				var migCfg migPartedConfigV1
+				decodeStrictYAML(t, "mig-parted-config[config.yaml]", res.Data["config.yaml"], &migCfg)
+				if migCfg.Version != "v1" {
+					t.Errorf("mig-parted-config[config.yaml] version = %q, want v1", migCfg.Version)
 				}
-				if parsed["version"] != "v1" {
-					t.Errorf("mig-parted-config[config.yaml] version = %v, want v1", parsed["version"])
+				for _, wantProfile := range []string{"all-disabled", "all-1g.10gb", "all-3g.40gb", "mixed-a100-80gb"} {
+					entries := migCfg.MIGConfigs[wantProfile]
+					if len(entries) == 0 {
+						t.Errorf("mig-parted-config missing %q profile", wantProfile)
+						continue
+					}
+					for _, entry := range entries {
+						if entry.MIGEnabled && len(entry.MIGDevices) == 0 {
+							t.Errorf("mig-parted-config[%s] has mig-enabled=true with empty mig-devices", wantProfile)
+						}
+					}
 				}
 				hasMIGParted = true
+
 			default:
 				t.Errorf("unexpected ConfigMap %q", res.Name)
 			}
@@ -193,10 +304,14 @@ func TestProductionGPUOperatorAndSharingConfig(t *testing.T) {
 				"nvidia.com/gpu.product",
 				"nvidia.com/gpu.memory",
 				"nvidia.com/mig.capable",
+				"nvidia.com/device-plugin.config",
 			} {
 				if strings.TrimSpace(res.Labels[labelKey]) == "" {
 					t.Errorf("Node %s missing required label %s", res.Name, labelKey)
 				}
+			}
+			if strategy, hasStrategy := res.Labels["nvidia.com/mig.strategy"]; hasStrategy && strategy != "none" {
+				t.Errorf("exclusive whole-GPU Node %s should not advertise mig.strategy=%q", res.Name, strategy)
 			}
 			capQty := res.Status.Capacity[nvidiaGPUResource]
 			allocQty := res.Status.Allocatable[nvidiaGPUResource]
@@ -213,6 +328,7 @@ func TestProductionGPUOperatorAndSharingConfig(t *testing.T) {
 			if !hasTaint {
 				t.Errorf("Node %s missing nvidia.com/gpu=present:NoSchedule taint", res.Name)
 			}
+			exampleNode = res
 			hasNode = true
 
 		default:
@@ -226,9 +342,25 @@ func TestProductionGPUOperatorAndSharingConfig(t *testing.T) {
 			hasRuntimeClass, hasTimeSlicing, hasMIGParted, hasNode,
 		)
 	}
+
+	dpKey := exampleNode.Labels["nvidia.com/device-plugin.config"]
+	if _, exists := profiles[dpKey]; !exists {
+		t.Errorf("Node %s selects device-plugin.config=%q not present in time-slicing-config", exampleNode.Name, dpKey)
+	}
 }
 
 func TestProductionExclusive4GPUTrainingJob(t *testing.T) {
+	nodeObjs := decodeK8sDocuments(t, "01-gpu-operator-and-sharing-config.yaml")
+	var exclusiveNode *corev1.Node
+	for _, obj := range nodeObjs {
+		if n, ok := obj.(*corev1.Node); ok {
+			exclusiveNode = n
+		}
+	}
+	if exclusiveNode == nil {
+		t.Fatalf("missing example Node in 01-gpu-operator-and-sharing-config.yaml")
+	}
+
 	objs := decodeK8sDocuments(t, "02-exclusive-4gpu-training-job.yaml")
 	if len(objs) != 1 {
 		t.Fatalf("expected 1 object in 02-exclusive-4gpu-training-job.yaml, got %d", len(objs))
@@ -241,9 +373,28 @@ func TestProductionExclusive4GPUTrainingJob(t *testing.T) {
 	if !domain.IsValidDNS1123Label(job.Name) {
 		t.Errorf("Job name %q is not a valid RFC 1123 label", job.Name)
 	}
+	if job.Spec.BackoffLimit == nil || *job.Spec.BackoffLimit != 0 {
+		t.Errorf("job/%s expected backoffLimit=0, got %v", job.Name, job.Spec.BackoffLimit)
+	}
 
 	podSpec := job.Spec.Template.Spec
+	if podSpec.RestartPolicy != corev1.RestartPolicyNever {
+		t.Errorf("job/%s expected restartPolicy=Never, got %s", job.Name, podSpec.RestartPolicy)
+	}
 	assertValidGPUWorkloadPodSpec(t, "job/"+job.Name, podSpec, nvidiaGPUResource, 4)
+
+	// Verify Guaranteed QoS (whole-integer CPU and equal CPU/memory requests and limits).
+	trainer := podSpec.Containers[0]
+	cpuReq, hasCPUReq := trainer.Resources.Requests[corev1.ResourceCPU]
+	cpuLim, hasCPULim := trainer.Resources.Limits[corev1.ResourceCPU]
+	if !hasCPUReq || !hasCPULim || cpuReq.Cmp(cpuLim) != 0 || cpuReq.MilliValue()%1000 != 0 || cpuReq.Value() <= 0 {
+		t.Errorf("job/%s container %s must request equal positive whole-integer CPU for Guaranteed QoS + static CPUManager (req=%s lim=%s)", job.Name, trainer.Name, cpuReq.String(), cpuLim.String())
+	}
+	memReq, hasMemReq := trainer.Resources.Requests[corev1.ResourceMemory]
+	memLim, hasMemLim := trainer.Resources.Limits[corev1.ResourceMemory]
+	if !hasMemReq || !hasMemLim || memReq.Cmp(memLim) != 0 || memReq.Value() <= 0 {
+		t.Errorf("job/%s container %s must request equal positive memory for Guaranteed QoS (req=%s lim=%s)", job.Name, trainer.Name, memReq.String(), memLim.String())
+	}
 
 	if podSpec.Affinity == nil ||
 		podSpec.Affinity.NodeAffinity == nil ||
@@ -251,37 +402,60 @@ func TestProductionExclusive4GPUTrainingJob(t *testing.T) {
 		t.Fatalf("job/%s missing required nodeAffinity", job.Name)
 	}
 
-	hasProductAffinity := false
+	// Verify the Job's required nodeAffinity matches the exclusive A100 Node in 01-gpu-operator-and-sharing-config.yaml.
+	matchedNode := false
 	for _, term := range podSpec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		termMatches := len(term.MatchExpressions) > 0
 		for _, expr := range term.MatchExpressions {
-			if expr.Key == "nvidia.com/gpu.product" && len(expr.Values) > 0 {
-				hasProductAffinity = true
+			if expr.Operator != corev1.NodeSelectorOpIn {
+				termMatches = false
+				break
+			}
+			nodeVal := exclusiveNode.Labels[expr.Key]
+			found := false
+			for _, v := range expr.Values {
+				if v == nodeVal {
+					found = true
+					break
+				}
+			}
+			if !found {
+				termMatches = false
+				break
 			}
 		}
-	}
-	if !hasProductAffinity {
-		t.Errorf("job/%s nodeAffinity missing nvidia.com/gpu.product selector", job.Name)
-	}
-
-	hasMemSHM := false
-	for _, vol := range podSpec.Volumes {
-		if vol.Name == "dshm" && vol.EmptyDir != nil && vol.EmptyDir.Medium == corev1.StorageMediumMemory {
-			hasMemSHM = true
+		if termMatches {
+			matchedNode = true
 			break
 		}
 	}
-	if !hasMemSHM {
-		t.Errorf("job/%s missing memory-backed emptyDir volume for /dev/shm", job.Name)
+	if !matchedNode {
+		t.Errorf("job/%s required nodeAffinity does not match example Node %s labels %v", job.Name, exclusiveNode.Name, exclusiveNode.Labels)
+	}
+
+	minSHM := resource.MustParse("1Gi")
+	var shmSize *resource.Quantity
+	for _, vol := range podSpec.Volumes {
+		if vol.Name == "dshm" && vol.EmptyDir != nil && vol.EmptyDir.Medium == corev1.StorageMediumMemory {
+			shmSize = vol.EmptyDir.SizeLimit
+			break
+		}
+	}
+	if shmSize == nil {
+		t.Fatalf("job/%s missing memory-backed emptyDir volume with explicit sizeLimit for /dev/shm", job.Name)
+	}
+	if shmSize.Cmp(minSHM) < 0 || shmSize.Cmp(memLim) > 0 {
+		t.Errorf("job/%s /dev/shm sizeLimit (%s) must be >= 1Gi and <= container memory limit (%s)", job.Name, shmSize.String(), memLim.String())
 	}
 
 	hasSHMMount := false
 	hasNCCLDebug := false
-	for _, mount := range podSpec.Containers[0].VolumeMounts {
+	for _, mount := range trainer.VolumeMounts {
 		if mount.Name == "dshm" && mount.MountPath == "/dev/shm" {
 			hasSHMMount = true
 		}
 	}
-	for _, env := range podSpec.Containers[0].Env {
+	for _, env := range trainer.Env {
 		if env.Name == "NCCL_DEBUG" && env.Value == "INFO" {
 			hasNCCLDebug = true
 		}
@@ -313,6 +487,14 @@ func TestProductionMIGAndTimeSlicedInference(t *testing.T) {
 		if !domain.IsValidDNS1123Label(dep.Name) {
 			t.Errorf("Deployment name %q is not a valid RFC 1123 label", dep.Name)
 		}
+		if dep.Spec.Selector == nil || len(dep.Spec.Selector.MatchLabels) == 0 {
+			t.Fatalf("deployment/%s missing spec.selector.matchLabels", dep.Name)
+		}
+		for k, v := range dep.Spec.Selector.MatchLabels {
+			if dep.Spec.Template.Labels[k] != v {
+				t.Errorf("deployment/%s selector %s=%s missing from pod template labels %v", dep.Name, k, v, dep.Spec.Template.Labels)
+			}
+		}
 
 		podSpec := dep.Spec.Template.Spec
 		switch dep.Name {
@@ -321,9 +503,19 @@ func TestProductionMIGAndTimeSlicedInference(t *testing.T) {
 			if podSpec.NodeSelector["nvidia.com/mig.capable"] != "true" {
 				t.Errorf("deployment/%s missing nvidia.com/mig.capable=true nodeSelector", dep.Name)
 			}
+			if podSpec.NodeSelector["nvidia.com/mig.strategy"] != "mixed" {
+				t.Errorf("deployment/%s requesting mig-1g.10gb must select nvidia.com/mig.strategy=mixed", dep.Name)
+			}
+			if podSpec.NodeSelector["nvidia.com/device-plugin.config"] != "mig-mixed" {
+				t.Errorf("deployment/%s missing nvidia.com/device-plugin.config=mig-mixed nodeSelector", dep.Name)
+			}
 			hasMIG = true
 		case "embedding-timesliced-inference":
 			assertValidGPUWorkloadPodSpec(t, "deployment/"+dep.Name, podSpec, nvidiaGPUResource, 1)
+			// With renameByDefault=false and replicas=4, GPU Feature Discovery labels shared L4 nodes as NVIDIA-L4-SHARED.
+			if podSpec.NodeSelector["nvidia.com/gpu.product"] != "NVIDIA-L4-SHARED" {
+				t.Errorf("deployment/%s expected nvidia.com/gpu.product=NVIDIA-L4-SHARED for time-sliced L4 pool, got %q", dep.Name, podSpec.NodeSelector["nvidia.com/gpu.product"])
+			}
 			if podSpec.NodeSelector["nvidia.com/device-plugin.config"] != "l4-inference" {
 				t.Errorf("deployment/%s missing nvidia.com/device-plugin.config=l4-inference nodeSelector", dep.Name)
 			}
