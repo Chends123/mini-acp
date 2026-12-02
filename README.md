@@ -16,7 +16,7 @@ Mini-ACP is a GPU task management and single-node multi-GPU scheduling control p
 
 - **Single-node non-splittable GPU scheduling** : Every task requesting `N` GPUs binds to `N` discrete slots on a single node; cross-node GPU splitting and over-allocation are impossible by transaction and invariant verification.
 - **Pluggable pure-Go scheduling policy** : 128-bit exact-ratio `Binpack` BestFit placement, uncapped linear wait-time aging, and per-tier sticky drain reservations prevent multi-GPU starvation without holding database locks inside policy logic.
-- **High-availability multi-replica control plane** : Runs 2x `api-server` , 2x `scheduler` , 2x `controller-manager` , and 2x `web` pods with zero-downtime leader failover and ACID state convergence.
+- **High-availability multi-replica control plane** : Runs 2x `api-server` , 2x `scheduler` , and 2x `controller-manager` replicas across Docker Compose and Kubernetes (plus 2x `web` pods on Kubernetes and 1x `web` proxy in local Compose) with zero-downtime leader failover and ACID state convergence.
 - **Interactive workbench and live telemetry** : React 19 + Ant Design 5 + TanStack Query UI displays cluster KPIs, per-GPU slot grids, task submission, task lifecycle controls, and per-attempt timelines backed by OpenAPI 3.0.3 typed clients and Prometheus `/metrics` .
 - **Production Kubernetes GPU evolution** : Reconciles real Kubernetes `core/v1` `Node` and `batch/v1` `Job` objects; see [docs/kubernetes-gpu-design.md](docs/kubernetes-gpu-design.md) for the physical NVIDIA GPU Operator architecture and validated manifests.
 
@@ -56,7 +56,7 @@ Mini-ACP isolates domain logic, PostgreSQL state ownership, and Kubernetes API a
 - **Advisory lock discipline** : Schema migrations acquire blocking transaction advisory locks `1000` then `1001` . State mutations ( `SyncNodeFromK8s` , `SetNodeAdminState` , `CompleteTask` , `CancelTask` , `FailOrRetryAttempt` , `UpdateAttemptK8sPhase` ) acquire blocking lock `1001` with `SET LOCAL lock_timeout = '3000ms'` . `SubmitTask` locks `nodes FOR SHARE` without lock `1001` so ingress scales under scheduler load. `RunScheduleOnce` uses non-blocking `pg_try_advisory_xact_lock(1001)` so contended scheduler replicas skip immediately rather than queuing behind locks.
 - **Coalesced wake notifications** ( `LISTEN/NOTIFY` ) : Committed mutations notify channel `miniacp_wake` with payloads `sched` , `k8s` , or `both` . Subscribers coalesce notifications into a buffered-1 channel with exponential reconnect backoff ( `100ms` to `2s` ) and a fallback polling ticker so missed notifications during disconnects still converge.
 - **Zero physical foreign keys with invariant verification** : Tables link logically and rely on ACID coordinator transactions plus `AssertInvariants` ( [internal/coordinator/invariants.go](internal/coordinator/invariants.go) ) to verify four cross-table guarantees: node-to-slot contiguity `[0..total_gpus-1]` , zero split-node allocations, strict `RUNNING` bijection across `tasks` , `task_attempts` , and `gpu_slots` , and valid per-tier reservation caps.
-- **Monotonic fencing** ( `last_k8s_rv` , `node_epoch` , `attempt_no` ) : `SyncNodeFromK8s` rejects positive Kubernetes `ResourceVersion` regressions against `nodes.last_k8s_rv` . Every transition to `DOWN` increments `nodes.node_epoch` and records it on newly scheduled attempts. Bridge callbacks ( `CompleteTask` , `FailOrRetryAttempt` ) fence on `attempt_no == tasks.current_attempt` , turning late callbacks from evicted attempts into idempotent no-ops.
+- **Monotonic fencing** ( `last_k8s_rv` , `node_epoch` , `attempt_no` ) : `SyncNodeFromK8s` ignores non-advancing Kubernetes `ResourceVersion <= last_k8s_rv` updates (duplicates, `0` , and stale events) once `last_k8s_rv > 0` . Every transition to `DOWN` increments `nodes.node_epoch` and records it on newly scheduled attempts. Bridge callbacks ( `CompleteTask` , `FailOrRetryAttempt` ) fence on `attempt_no == tasks.current_attempt` , turning late callbacks from evicted attempts into idempotent no-ops.
 
 ## Scheduling Policy and State Lifecycle
 
@@ -132,23 +132,30 @@ Kubernetes manifests are organized under [deploy/k8s](deploy/k8s) using Kustomiz
 
 ### Live Verified GKE Topology and Admin Security Boundary
 
-Mini-ACP is verified on a live **GKE Standard** cluster ( `miniacp-gke` in `asia-east1-b` , project `your-gcp-project-id` ) serving the public workbench and REST API at `http://<GKE_LOADBALANCER_IP>` with 6 Ready virtual KWOK GPU nodes (28 GPUs) alongside GKE worker nodes.
+Mini-ACP is verified on a live **GKE Standard** cluster ( `miniacp-gke` in `asia-east1-b` , project `your-gcp-project-id` ) serving the public workbench and REST API via `Service/web` ( `kubectl get svc -n miniacp-system web` ; exposed at `http://<GKE_LOADBALANCER_IP>` once deployed) with 6 Ready virtual KWOK GPU nodes (28 GPUs) alongside GKE worker nodes.
 
 To prevent unauthenticated cluster node mutations from the public internet:
 
 - The GKE overlay sets `ALLOW_ADMIN_PROXY=false` in [patch-web-loadbalancer.yaml](deploy/k8s/overlays/gke/patch-web-loadbalancer.yaml) , causing Nginx ( [web/nginx.conf](web/nginx.conf) ) to reject all public `/api/v1/admin/*` requests with HTTP `403` .
 - Operators and [scripts/e2e-gke.sh](scripts/e2e-gke.sh) mutate node states exclusively over an authenticated cluster-internal `kubectl port-forward` tunnel to `svc/api-server:8080` .
 
-Deploy, verify against live GKE, and tear down when finished:
+Deploy and verify against the active `kubectl` GKE context:
 
 ```bash
 kubectl apply -k deploy/k8s/overlays/gke
 ./scripts/e2e-gke.sh
 kubectl exec -n miniacp-system deploy/api-server -- /usr/local/bin/miniacp check-invariants
-make gke-down
 ```
 
 `./scripts/e2e-gke.sh` checks public HTTP `403` admin blocking, establishes an ephemeral `kubectl port-forward` admin channel, executes all 7 E2E scenarios in [scripts/e2e-verify.sh](scripts/e2e-verify.sh) (including live `batch/v1` `Job` and `Running` `Pod` inspection in `miniacp-workloads` ), and runs `miniacp check-invariants` against GKE PostgreSQL.
+
+### Optional GKE Cluster Teardown
+
+> **Warning** : `make gke-down` permanently deletes the entire GKE cluster specified by `GKE_CLUSTER` (default `miniacp-gke` ), `GCP_ZONE` (default `asia-east1-b` ), and `GCP_PROJECT` (default `your-gcp-project-id` ) via `gcloud container clusters delete --quiet` , independent of your current `kubectl` context. Run it only when decommissioning the cloud environment:
+
+```bash
+make gke-down
+```
 
 ## REST API, CLI Flags, and Prometheus Metrics Reference
 
@@ -218,16 +225,8 @@ Every `miniacp` service exposes an isolated Prometheus registry at `/metrics` wi
 | Go lint, unit, race, and frontend checks | `make check` | `golangci-lint` v2, `go test -race -count=1 -cover ./...` (domain, policy, PostgreSQL coordinator + chaos tests, `k8sbridge` , `apiserver` , `metrics` , `cmd/miniacp` , production GPU manifest schema tests), plus TypeScript typecheck, ESLint, Vitest behavioral suite, and Vite production build. |
 | Local multi-replica E2E | `make e2e` | Spins up multi-replica Docker Compose, verifies 2 replicas per control-plane service, tests probes/SPA/metrics, `Idempotency-Key` ( `201` -> `200` -> `409` ), `422` over-capacity rejection, BestFit binpacking, drain reservation anti-starvation, live `node-a` failover ( `EVICTED` -> rescheduled `COMPLETED` ), recovery, and `miniacp check-invariants` . |
 | Live GKE E2E | `./scripts/e2e-gke.sh` | Verifies public `/api/v1/admin/*` HTTP `403` protection, authenticated `port-forward` admin channel, live Kubernetes `Job` and `Running` `Pod` objects in `miniacp-workloads` , all 7 E2E scenarios, and in-cluster `miniacp check-invariants` . |
-| Manifest and SVG validation | `kubectl kustomize` + CI `deploy-manifests` | Validates shell scripts ( `bash -n` , `shellcheck` ), `docker compose config` , Kustomize `base` / `local` / `gke` overlays, production GPU example manifests, and strict XML parsing for `docs/assets/*.svg` . |
+| Manifest and SVG validation | `kubectl kustomize` + CI `deploy-manifests` | Validates shell scripts ( `bash -n` , `shellcheck` ), `docker compose config` , Kustomize `base` / `local` / `gke` overlays, strict server-side `kubectl apply --dry-run=server --validate=strict` on production GPU manifests, and strict XML parsing for `docs/assets/*.svg` . |
 
 ### Production GPU Design Documentation
 
 For the full production NVIDIA GPU node stack design (GPU Operator, `k8s-device-plugin` gRPC protocol, `TopologyManager` NUMA/NVLink locality, `Exclusive` vs. `Time-Slicing` vs. `MIG` vs. `MPS` comparison, `Xid` hardware fault self-healing, and KWOK-to-GKE physical GPU pool migration), see [docs/kubernetes-gpu-design.md](docs/kubernetes-gpu-design.md) and the validated manifests in [deploy/k8s/production-gpu-examples](deploy/k8s/production-gpu-examples) .
-
-### Engineering Delivery Workflow
-
-Mini-ACP is structured and verified through a disciplined vertical delivery workflow:
-
-- **Stacked vertical PRs** ( `pstack` ) : Delivered in independent reviewable layers—domain and scheduling policy, PostgreSQL ACID coordinator, Kubernetes `client-go` bridge, REST API/CLI/metrics, React 19 workbench, multi-replica Docker Compose and GKE manifests, and production GPU design documentation—keeping every slice independently testable on CI.
-- **Reduced-principles implementation** ( `$ub-mode` ) : Each layer establishes clean data shapes and domain boundaries before logic, pins behavior with failing tests first, isolates single writers for shared mutable state, and enforces cross-table invariants continuously.
-- **Dual-model verification** ( `/interrogate` ) : Architectural specifications and completed implementations undergo adversarial cross-model review against concurrency races, Kubernetes reconciliation edge cases, security boundaries, and specification drift before merge.

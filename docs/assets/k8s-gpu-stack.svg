@@ -59,7 +59,7 @@
   <text x="58" y="246" class="box-title">kubelet + TopologyManager</text>
   <rect x="394" y="232" width="188" height="22" rx="4" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
   <text x="488" y="247" text-anchor="middle" class="badge">Allocatable: nvidia.com/gpu</text>
-  <text x="58" y="268" class="body">Policies: single-numa-node / best-effort for PCIe &amp; NVLink locality</text>
+  <text x="58" y="268" class="body">Policies: single-numa-node / restricted / best-effort for locality</text>
   <text x="58" y="287" class="body">Admits GPU Pods, invokes device plugin Allocate(), reports NodeReady</text>
   <text x="58" y="304" class="mono">Publishes Status.Allocatable["nvidia.com/gpu"] to API server</text>
 
@@ -96,7 +96,7 @@
   <rect x="44" y="588" width="552" height="72" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.4"/>
   <text x="58" y="610" class="box-title">NVIDIA GPU Driver DaemonSet (nvidia.ko) &amp; Physical GPUs</text>
   <text x="58" y="630" class="body">Kernel-mode GPU driver, Fabric Manager (NVSwitch), and MIG hardware manager</text>
-  <text x="58" y="649" class="mono">GKE pools: g2-standard (L4) | a2-highgpu (A100) | a3-highgpu (H100)</text>
+  <text x="58" y="649" class="mono">GKE pools: g2-standard (L4) | a2-ultragpu (A100 80G) | a3-highgpu (H100)</text>
 
   <!-- Right Panel: Kubernetes API & Mini-ACP Control Plane -->
   <rect x="688" y="76" width="444" height="600" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
@@ -137,7 +137,7 @@
   <text x="718" y="364" class="body">2. Calls SyncNodeFromK8s with monotonic ResourceVersion</text>
   <text x="718" y="384" class="body">3. Creates batch/v1 Jobs pinned by NodeAffinity metadata.name</text>
   <text x="718" y="404" class="body">4. Tracks JobComplete / JobFailed via fenced AttemptNo</text>
-  <text x="718" y="424" class="body">5. On NodeReady=False or shrink: bumps node_epoch &amp; evicts</text>
+  <text x="718" y="424" class="body">5. Down bumps node_epoch &amp; evicts; shrink evicts &gt;= new_total</text>
   <text x="718" y="446" class="mono">2x replicas guarded by Lease miniacp-controller-manager</text>
 
   <!-- Vertical Arrows: controller-manager <-> Coordinator -->

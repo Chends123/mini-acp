@@ -21,6 +21,9 @@ spec:
       nodeSelector:
         nvidia.com/gpu.product: NVIDIA-A100-SXM4-80GB
         nvidia.com/mig.capable: "true"
+        nvidia.com/mig.strategy: mixed
+        nvidia.com/mig.config: mixed-a100-80gb
+        nvidia.com/device-plugin.config: mig-mixed
       tolerations:
         - key: nvidia.com/gpu
           operator: Equal
@@ -30,7 +33,7 @@ spec:
         - name: inference-server
           image: vllm/vllm-openai:v0.6.4
           args:
-            - --model=meta-llama/Llama-3.2-3B-Instruct
+            - --model=Qwen/Qwen2.5-3B-Instruct
             - --port=8000
           ports:
             - name: http
@@ -66,7 +69,7 @@ spec:
     spec:
       runtimeClassName: nvidia
       nodeSelector:
-        nvidia.com/gpu.product: NVIDIA-L4
+        nvidia.com/gpu.product: NVIDIA-L4-SHARED
         nvidia.com/device-plugin.config: l4-inference
       tolerations:
         - key: nvidia.com/gpu

@@ -18,13 +18,10 @@ data:
     version: v1
     flags:
       migStrategy: none
-    sharing:
-      timeSlicing:
-        renameByDefault: false
-        failRequestsGreaterThanOne: true
-        resources:
-          - name: nvidia.com/gpu
-            replicas: 1
+  mig-mixed: |-
+    version: v1
+    flags:
+      migStrategy: mixed
   l4-inference: |-
     version: v1
     flags:
@@ -83,7 +80,7 @@ metadata:
     nvidia.com/gpu.memory: "81920"
     nvidia.com/gpu.count: "8"
     nvidia.com/mig.capable: "true"
-    nvidia.com/mig.strategy: single
+    nvidia.com/mig.config: all-disabled
     nvidia.com/device-plugin.config: any
 spec:
   taints:
