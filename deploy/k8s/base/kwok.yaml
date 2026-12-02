@@ -1,0 +1,1520 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: stages.kwok.x-k8s.io
+spec:
+  group: kwok.x-k8s.io
+  names:
+    kind: Stage
+    listKind: StageList
+    plural: stages
+    singular: stage
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Stage is an API that describes the staged change of a resource
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: Spec holds information about the request being evaluated.
+            properties:
+              delay:
+                description: Delay means there is a delay in this stage.
+                properties:
+                  durationFrom:
+                    description: |-
+                      DurationFrom is the expression used to get the value.
+                      If it is a time.Time type, getting the value will be minus time.Now() to get DurationMilliseconds
+                      If it is a string type, the value get will be parsed by time.ParseDuration.
+                    properties:
+                      cel:
+                        description: CEL is a Common Expression Language based expression
+                          for value extraction
+                        properties:
+                          expression:
+                            description: Expression represents the expression which
+                              will be evaluated by CEL.
+                            type: string
+                        type: object
+                      expressionFrom:
+                        description: |-
+                          ExpressionFrom is the expression used to get the value.
+
+                          Deprecated: Use JQ instead.
+                        type: string
+                      jq:
+                        description: JQ is a JSON Query based expression for value
+                          extraction
+                        properties:
+                          expression:
+                            description: Expression represents the expression which
+                              will be evaluated by JQ.
+                            type: string
+                        type: object
+                    type: object
+                  durationMilliseconds:
+                    description: |-
+                      DurationMilliseconds indicates the stage delay time.
+                      If JitterDurationMilliseconds is less than DurationMilliseconds, then JitterDurationMilliseconds is used.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  jitterDurationFrom:
+                    description: |-
+                      JitterDurationFrom is the expression used to get the value.
+                      If it is a time.Time type, getting the value will be minus time.Now() to get JitterDurationMilliseconds
+                      If it is a string type, the value get will be parsed by time.ParseDuration.
+                    properties:
+                      cel:
+                        description: CEL is a Common Expression Language based expression
+                          for value extraction
+                        properties:
+                          expression:
+                            description: Expression represents the expression which
+                              will be evaluated by CEL.
+                            type: string
+                        type: object
+                      expressionFrom:
+                        description: |-
+                          ExpressionFrom is the expression used to get the value.
+
+                          Deprecated: Use JQ instead.
+                        type: string
+                      jq:
+                        description: JQ is a JSON Query based expression for value
+                          extraction
+                        properties:
+                          expression:
+                            description: Expression represents the expression which
+                              will be evaluated by JQ.
+                            type: string
+                        type: object
+                    type: object
+                  jitterDurationMilliseconds:
+                    description: |-
+                      JitterDurationMilliseconds is the duration plus an additional amount chosen uniformly
+                      at random from the interval between DurationMilliseconds and JitterDurationMilliseconds.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                type: object
+              immediateNextStage:
+                description: ImmediateNextStage means that the next stage of matching
+                  is performed immediately, without waiting for the Apiserver to push.
+                type: boolean
+              next:
+                description: |-
+                  Next indicates that this stage will be moved to.
+
+                  Deprecated: Use Steps instead.
+                properties:
+                  delete:
+                    description: Delete means that the resource will be deleted if
+                      true.
+                    type: boolean
+                  event:
+                    description: Event means that an event will be sent.
+                    properties:
+                      message:
+                        description: Message is a human-readable description of the
+                          status of this operation.
+                        type: string
+                      reason:
+                        description: Reason is why the action was taken. It is human-readable.
+                        type: string
+                      type:
+                        description: Type is the type of this event (Normal, Warning),
+                          It is machine-readable.
+                        type: string
+                    type: object
+                  finalizers:
+                    description: Finalizers means that finalizers will be modified.
+                    properties:
+                      add:
+                        description: Add means that the Finalizers will be added to
+                          the resource.
+                        items:
+                          description: FinalizerItem  describes the one of the finalizers.
+                          properties:
+                            value:
+                              description: Value is the value of the finalizer.
+                              type: string
+                          type: object
+                        type: array
+                      empty:
+                        description: Empty means that the Finalizers for that resource
+                          will be emptied.
+                        type: boolean
+                      remove:
+                        description: Remove means that the Finalizers will be removed
+                          from the resource.
+                        items:
+                          description: FinalizerItem  describes the one of the finalizers.
+                          properties:
+                            value:
+                              description: Value is the value of the finalizer.
+                              type: string
+                          type: object
+                        type: array
+                    type: object
+                  patches:
+                    description: Patches means that the resource will be patched.
+                    items:
+                      description: StagePatch describes the patch for the resource.
+                      properties:
+                        impersonation:
+                          description: |-
+                            Impersonation indicates the impersonating configuration for client when patching status.
+                            In most cases this will be empty, in which case the default client service account will be used.
+                            When this is not empty, a corresponding rbac change is required to grant `impersonate` privilege.
+                            The support for this field is not available in Pod and Node resources.
+                          properties:
+                            username:
+                              description: Username the target username for the client
+                                to impersonate
+                              type: string
+                          required:
+                          - username
+                          type: object
+                        root:
+                          description: Root indicates the root of the template calculated
+                            by the patch.
+                          type: string
+                        subresource:
+                          description: Subresource indicates the name of the subresource
+                            that will be patched.
+                          type: string
+                        template:
+                          description: Template indicates the template for modifying
+                            the resource in the next.
+                          type: string
+                        type:
+                          description: Type indicates the type of the patch.
+                          enum:
+                          - json
+                          - merge
+                          - strategic
+                          type: string
+                      type: object
+                    type: array
+                  statusPatchAs:
+                    description: |-
+                      StatusPatchAs indicates the impersonating configuration for client when patching status.
+                      In most cases this will be empty, in which case the default client service account will be used.
+                      When this is not empty, a corresponding rbac change is required to grant `impersonate` privilege.
+                      The support for this field is not available in Pod and Node resources.
+
+                      Deprecated: Use Patches instead.
+                    properties:
+                      username:
+                        description: Username the target username for the client to
+                          impersonate
+                        type: string
+                    required:
+                    - username
+                    type: object
+                  statusSubresource:
+                    default: status
+                    description: |-
+                      StatusSubresource indicates the name of the subresource that will be patched. The support for
+                      this field is not available in Pod and Node resources.
+
+                      Deprecated: Use Patches instead.
+                    type: string
+                  statusTemplate:
+                    description: |-
+                      StatusTemplate indicates the template for modifying the status of the resource in the next.
+
+                      Deprecated: Use Patches instead.
+                    type: string
+                type: object
+              resourceRef:
+                description: ResourceRef specifies the Kind and version of the resource.
+                properties:
+                  apiGroup:
+                    default: v1
+                    description: APIGroup of the referent.
+                    type: string
+                  kind:
+                    description: Kind of the referent.
+                    type: string
+                required:
+                - kind
+                type: object
+              selector:
+                description: Selector specifies the stags will be applied to the selected
+                  resource.
+                properties:
+                  matchAnnotations:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      MatchAnnotations is a map of {key,value} pairs. A single {key,value} in the matchAnnotations
+                      map is equivalent to an element of matchExpressions, whose key field is ".metadata.annotations[key]", the
+                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                  matchExpressions:
+                    description: MatchExpressions is a list of label selector expressions.
+                      The requirements are ANDed.
+                    items:
+                      description: MatchExpression is a resource selector expression
+                        that must evaluate to true for a resource to be matched.
+                      properties:
+                        cel:
+                          description: CEL is a Common Expression Language based selector
+                            expression
+                          properties:
+                            expression:
+                              description: Expression represents the expression which
+                                will be evaluated by CEL.
+                              type: string
+                          type: object
+                        jq:
+                          description: JQ is a JSON Query based selector expression
+                          properties:
+                            key:
+                              description: Key represents the expression which will
+                                be evaluated by JQ.
+                              type: string
+                            operator:
+                              description: Represents a scope's relationship to a
+                                set of values.
+                              type: string
+                            values:
+                              description: |-
+                                An array of string values.
+                                If the operator is In, NotIn, Intersection or NotIntersection, the values array must be non-empty.
+                                If the operator is Exists or DoesNotExist, the values array must be empty.
+                              items:
+                                type: string
+                              type: array
+                          type: object
+                        key:
+                          description: |-
+                            Key represents the expression which will be evaluated by JQ.
+
+                            Deprecated: Use JQ instead.
+                          type: string
+                        operator:
+                          description: |-
+                            Represents a scope's relationship to a set of values.
+
+                            Deprecated: Use JQ instead.
+                          type: string
+                        values:
+                          description: |-
+                            An array of string values.
+                            If the operator is In, NotIn, Intersection or NotIntersection, the values array must be non-empty.
+                            If the operator is Exists or DoesNotExist, the values array must be empty.
+
+                            Deprecated: Use JQ instead.
+                          items:
+                            type: string
+                          type: array
+                      type: object
+                    type: array
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      MatchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                      map is equivalent to an element of matchExpressions, whose key field is ".metadata.labels[key]", the
+                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                type: object
+              steps:
+                description: |-
+                  Steps means that the stage will be moved to.
+                  Each step can define an event, patch, finalizer modification, or deletion action.
+                  Steps are executed in order when the stage is applied.
+                items:
+                  description: StageStep describes the next step of the stage.
+                  properties:
+                    apply:
+                      description: Apply means that a resource will be applied.
+                      properties:
+                        impersonation:
+                          description: |-
+                            Impersonation indicates the impersonating configuration for client when applying.
+                            In most cases this will be empty, in which case the default client service account will be used.
+                            When this is not empty, a corresponding rbac change is required to grant `impersonate` privilege.
+                            The support for this field is not available in Pod and Node resources.
+                          properties:
+                            username:
+                              description: Username the target username for the client
+                                to impersonate
+                              type: string
+                          required:
+                          - username
+                          type: object
+                        subresource:
+                          description: |-
+                            Subresource indicates the name of the subresource that will be applied.
+                            When set, the target resource must already exist. The apply will perform
+                            a subresource update (e.g. "status") rather than a full create/update.
+                          type: string
+                        template:
+                          description: Template indicates the template for applying
+                            a resource in the next.
+                          type: string
+                        type:
+                          description: |-
+                            Type indicates the type of the patch used when updating an existing resource.
+                            Defaults to apply (server-side apply) when omitted.
+                          enum:
+                          - apply
+                          - merge
+                          - strategic
+                          type: string
+                      type: object
+                    delete:
+                      description: Delete means that the resource will be deleted
+                        if true.
+                      type: boolean
+                    event:
+                      description: Event means that an event will be sent.
+                      properties:
+                        message:
+                          description: Message is a human-readable description of
+                            the status of this operation.
+                          type: string
+                        reason:
+                          description: Reason is why the action was taken. It is human-readable.
+                          type: string
+                        type:
+                          description: Type is the type of this event (Normal, Warning),
+                            It is machine-readable.
+                          type: string
+                      type: object
+                    finalizers:
+                      description: Finalizers means that finalizers will be modified.
+                      properties:
+                        add:
+                          description: Add means that the Finalizers will be added
+                            to the resource.
+                          items:
+                            description: FinalizerItem  describes the one of the finalizers.
+                            properties:
+                              value:
+                                description: Value is the value of the finalizer.
+                                type: string
+                            type: object
+                          type: array
+                        empty:
+                          description: Empty means that the Finalizers for that resource
+                            will be emptied.
+                          type: boolean
+                        remove:
+                          description: Remove means that the Finalizers will be removed
+                            from the resource.
+                          items:
+                            description: FinalizerItem  describes the one of the finalizers.
+                            properties:
+                              value:
+                                description: Value is the value of the finalizer.
+                                type: string
+                            type: object
+                          type: array
+                      type: object
+                    patch:
+                      description: Patch means that the resource will be patched.
+                      properties:
+                        impersonation:
+                          description: |-
+                            Impersonation indicates the impersonating configuration for client when patching status.
+                            In most cases this will be empty, in which case the default client service account will be used.
+                            When this is not empty, a corresponding rbac change is required to grant `impersonate` privilege.
+                            The support for this field is not available in Pod and Node resources.
+                          properties:
+                            username:
+                              description: Username the target username for the client
+                                to impersonate
+                              type: string
+                          required:
+                          - username
+                          type: object
+                        root:
+                          description: Root indicates the root of the template calculated
+                            by the patch.
+                          type: string
+                        subresource:
+                          description: Subresource indicates the name of the subresource
+                            that will be patched.
+                          type: string
+                        template:
+                          description: Template indicates the template for modifying
+                            the resource in the next.
+                          type: string
+                        type:
+                          description: Type indicates the type of the patch.
+                          enum:
+                          - json
+                          - merge
+                          - strategic
+                          type: string
+                      type: object
+                  type: object
+                type: array
+              weight:
+                default: 0
+                description: |-
+                  Weight means when multiple stages share the same ResourceRef and Selector,
+                  a random stage will be matched as the next stage based on the weight.
+                minimum: 0
+                type: integer
+              weightFrom:
+                description: |-
+                  WeightFrom means is the expression used to get the value.
+                  If it is a number type, convert to int.
+                  If it is a string type, the value get will be parsed by strconv.ParseInt.
+                properties:
+                  cel:
+                    description: CEL is a Common Expression Language based expression
+                      for value extraction
+                    properties:
+                      expression:
+                        description: Expression represents the expression which will
+                          be evaluated by CEL.
+                        type: string
+                    type: object
+                  expressionFrom:
+                    description: |-
+                      ExpressionFrom is the expression used to get the value.
+
+                      Deprecated: Use JQ instead.
+                    type: string
+                  jq:
+                    description: JQ is a JSON Query based expression for value extraction
+                    properties:
+                      expression:
+                        description: Expression represents the expression which will
+                          be evaluated by JQ.
+                        type: string
+                    type: object
+                type: object
+            required:
+            - resourceRef
+            type: object
+          status:
+            description: Status holds status for the Stage
+            properties:
+              conditions:
+                description: Conditions holds conditions for the Stage.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        LastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        Message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    reason:
+                      description: |-
+                        Reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: Status of the condition
+                      type: string
+                    type:
+                      description: |-
+                        Type of condition in CamelCase or in foo.example.com/CamelCase.
+                        Many .condition.type values are consistent across resources like Available, but because arbitrary conditions can be
+                        useful (see .node.status.conditions), the ability to deconflict is important.
+                        The regex it matches is (dns1123SubdomainFmt/)?(qualifiedNameFmt)
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kwok-controller
+  namespace: miniacp-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: miniacp-kwok-controller
+rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes/status"]
+    resourceNames:
+      - node-h100-01
+      - node-h100-02
+      - node-a
+      - node-a-02
+      - node-b
+      - node-b-02
+    verbs: ["patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["kwok.x-k8s.io"]
+    resources: ["stages"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["kwok.x-k8s.io"]
+    resources: ["stages/status"]
+    verbs: ["patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: miniacp-kwok-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: miniacp-kwok-controller
+subjects:
+  - kind: ServiceAccount
+    name: kwok-controller
+    namespace: miniacp-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: miniacp-kwok-controller-workloads
+  namespace: miniacp-workloads
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: miniacp-kwok-controller-workloads
+  namespace: miniacp-workloads
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: miniacp-kwok-controller-workloads
+subjects:
+  - kind: ServiceAccount
+    name: kwok-controller
+    namespace: miniacp-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: miniacp-kwok-controller-node-leases
+  namespace: kube-node-lease
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create", "get", "list", "patch", "update", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: miniacp-kwok-controller-node-leases
+  namespace: kube-node-lease
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: miniacp-kwok-controller-node-leases
+subjects:
+  - kind: ServiceAccount
+    name: kwok-controller
+    namespace: miniacp-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kwok-controller
+  namespace: miniacp-system
+  labels:
+    app.kubernetes.io/name: kwok-controller
+    app.kubernetes.io/part-of: miniacp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kwok-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kwok-controller
+        app.kubernetes.io/part-of: miniacp
+    spec:
+      serviceAccountName: kwok-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kwok-controller
+          image: registry.k8s.io/kwok/kwok:v0.8.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --manage-nodes-with-annotation-selector=kwok.x-k8s.io/node=fake
+            - --enable-crds=Stage
+            - --node-lease-duration-seconds=40
+            - --node-ip=$(POD_IP)
+            - --node-port=10247
+            - --server-address=0.0.0.0:10247
+          ports:
+            - name: http
+              containerPort: 10247
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: HOME
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 12
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kwok-bootstrap
+  namespace: miniacp-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: miniacp-kwok-bootstrap
+rules:
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    resourceNames: ["stages.kwok.x-k8s.io"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["kwok.x-k8s.io"]
+    resources: ["stages"]
+    verbs: ["get", "list", "watch", "create", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: [""]
+    resources: ["nodes", "nodes/status"]
+    resourceNames:
+      - node-h100-01
+      - node-h100-02
+      - node-a
+      - node-a-02
+      - node-b
+      - node-b-02
+    verbs: ["patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: miniacp-kwok-bootstrap
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: miniacp-kwok-bootstrap
+subjects:
+  - kind: ServiceAccount
+    name: kwok-bootstrap
+    namespace: miniacp-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kwok-bootstrap-manifests
+  namespace: miniacp-system
+  labels:
+    app.kubernetes.io/name: kwok-bootstrap
+    app.kubernetes.io/part-of: miniacp
+data:
+  stages.yaml: |
+    apiVersion: kwok.x-k8s.io/v1alpha1
+    kind: Stage
+    metadata:
+      name: node-initialize
+    spec:
+      resourceRef:
+        apiGroup: v1
+        kind: Node
+      selector:
+        matchExpressions:
+          - jq:
+              key: '.metadata.annotations["miniacp.io/node-state"]'
+              operator: NotIn
+              values:
+                - "down"
+          - jq:
+              key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
+              operator: NotIn
+              values:
+                - "True"
+      steps:
+        - patch:
+            root: status
+            subresource: status
+            template: |
+              {{ $now := Now }}
+              conditions:
+              {{ range NodeConditions }}
+              - lastHeartbeatTime: {{ $now | Quote }}
+                lastTransitionTime: {{ $now | Quote }}
+                message: {{ .message | Quote }}
+                reason: {{ .reason | Quote }}
+                status: {{ .status | Quote }}
+                type: {{ .type | Quote }}
+              {{ end }}
+
+              {{ $hasInternalIP := false }}
+              {{ $hasHostname := false }}
+              {{ range .status.addresses }}
+                {{ if eq .type "InternalIP" }}
+                  {{ $hasInternalIP = true }}
+                {{ end }}
+                {{ if eq .type "Hostname" }}
+                  {{ $hasHostname = true }}
+                {{ end }}
+              {{ end }}
+              {{ if or (not $hasInternalIP) (not $hasHostname) }}
+              addresses:
+              {{ end }}
+              {{ if not $hasInternalIP }}
+              {{ with NodeIP }}
+              - address: {{ . | Quote }}
+                type: InternalIP
+              {{ end }}
+              {{ end }}
+              {{ if not $hasHostname }}
+              {{ with NodeName }}
+              - address: {{ . | Quote }}
+                type: Hostname
+              {{ end }}
+              {{ end }}
+
+              {{ with NodePort }}
+              daemonEndpoints:
+                kubeletEndpoint:
+                  Port: {{ . }}
+              {{ end }}
+
+              allocatable:
+              {{ with .status.allocatable }}
+              {{ YAML . 1 }}
+              {{ else }}
+                cpu: 32
+                memory: 256Gi
+                pods: 110
+              {{ end }}
+              capacity:
+              {{ with .status.capacity }}
+              {{ YAML . 1 }}
+              {{ else }}
+                cpu: 32
+                memory: 256Gi
+                pods: 110
+              {{ end }}
+
+              {{ $nodeInfo := .status.nodeInfo }}
+              {{ $kwokVersion := printf "kwok-%s" Version }}
+              nodeInfo:
+                architecture: {{ or $nodeInfo.architecture "amd64" }}
+                bootID: {{ or $nodeInfo.bootID `""` }}
+                containerRuntimeVersion: {{ or $nodeInfo.containerRuntimeVersion $kwokVersion }}
+                kernelVersion: {{ or $nodeInfo.kernelVersion $kwokVersion }}
+                kubeProxyVersion: {{ or $nodeInfo.kubeProxyVersion $kwokVersion }}
+                kubeletVersion: {{ or $nodeInfo.kubeletVersion $kwokVersion }}
+                machineID: {{ or $nodeInfo.machineID `""` }}
+                operatingSystem: {{ or $nodeInfo.operatingSystem "linux" }}
+                osImage: {{ or $nodeInfo.osImage `""` }}
+                systemUUID: {{ or $nodeInfo.systemUUID `""` }}
+              phase: Running
+    ---
+    apiVersion: kwok.x-k8s.io/v1alpha1
+    kind: Stage
+    metadata:
+      name: node-heartbeat-with-lease
+    spec:
+      resourceRef:
+        apiGroup: v1
+        kind: Node
+      selector:
+        matchExpressions:
+          - jq:
+              key: '.metadata.annotations["miniacp.io/node-state"]'
+              operator: NotIn
+              values:
+                - "down"
+          - jq:
+              key: '.status.phase'
+              operator: In
+              values:
+                - "Running"
+          - jq:
+              key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
+              operator: In
+              values:
+                - "True"
+      delay:
+        durationMilliseconds: 30000
+        jitterDurationMilliseconds: 35000
+      steps:
+        - patch:
+            root: status
+            subresource: status
+            template: |
+              {{ $now := Now }}
+              conditions:
+              {{ range .status.conditions }}
+              - lastHeartbeatTime: {{ $now | Quote }}
+                lastTransitionTime: {{ (or .lastTransitionTime $now) | Quote }}
+                message: {{ .message | Quote }}
+                reason: {{ .reason | Quote }}
+                status: {{ .status | Quote }}
+                type: {{ .type | Quote }}
+              {{ end }}
+
+              addresses:
+              {{ with .status.addresses }}
+              {{ YAML . 1 }}
+              {{ else }}
+              {{ with NodeIP }}
+              - address: {{ . | Quote }}
+                type: InternalIP
+              {{ end }}
+              {{ with NodeName }}
+              - address: {{ . | Quote }}
+                type: Hostname
+              {{ end }}
+              {{ end }}
+
+              {{ with NodePort }}
+              daemonEndpoints:
+                kubeletEndpoint:
+                  Port: {{ . }}
+              {{ end }}
+    ---
+    apiVersion: kwok.x-k8s.io/v1alpha1
+    kind: Stage
+    metadata:
+      name: node-down
+    spec:
+      resourceRef:
+        apiGroup: v1
+        kind: Node
+      selector:
+        matchExpressions:
+          - jq:
+              key: '.metadata.annotations["miniacp.io/node-state"]'
+              operator: In
+              values:
+                - "down"
+          - jq:
+              key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
+              operator: NotIn
+              values:
+                - "False"
+      steps:
+        - patch:
+            root: status
+            subresource: status
+            template: |
+              {{ $now := Now }}
+              conditions:
+              - lastHeartbeatTime: {{ $now | Quote }}
+                lastTransitionTime: {{ $now | Quote }}
+                message: "Node marked down by Mini-ACP"
+                reason: KubeletNotReady
+                status: "False"
+                type: Ready
+    ---
+    apiVersion: kwok.x-k8s.io/v1alpha1
+    kind: Stage
+    metadata:
+      name: pod-ready
+    spec:
+      resourceRef:
+        apiGroup: v1
+        kind: Pod
+      selector:
+        matchExpressions:
+          - jq:
+              key: '.metadata.deletionTimestamp'
+              operator: DoesNotExist
+          - jq:
+              key: '.spec.nodeName'
+              operator: Exists
+          - jq:
+              key: '.spec.nodeName'
+              operator: NotIn
+              values:
+                - ""
+          - jq:
+              key: '.status.phase'
+              operator: In
+              values:
+                - "Pending"
+          - jq:
+              key: '.status.conditions.[] | select( .type == "Ready" ) | .status'
+              operator: NotIn
+              values:
+                - "True"
+      delay:
+        durationMilliseconds: 50
+      steps:
+        - patch:
+            root: status
+            subresource: status
+            template: |
+              {{ $now := Now }}
+              conditions:
+              - lastTransitionTime: {{ $now | Quote }}
+                status: "True"
+                type: Initialized
+              - lastTransitionTime: {{ $now | Quote }}
+                status: "True"
+                type: Ready
+              - lastTransitionTime: {{ $now | Quote }}
+                status: "True"
+                type: ContainersReady
+              {{ range .spec.readinessGates }}
+              - lastTransitionTime: {{ $now | Quote }}
+                status: "True"
+                type: {{ .conditionType | Quote }}
+              {{ end }}
+
+              containerStatuses:
+              {{ range .spec.containers }}
+              - image: {{ .image | Quote }}
+                name: {{ .name | Quote }}
+                ready: true
+                restartCount: 0
+                started: true
+                state:
+                  running:
+                    startedAt: {{ $now | Quote }}
+              {{ end }}
+
+              initContainerStatuses:
+              {{ range .spec.initContainers }}
+              - image: {{ .image | Quote }}
+                name: {{ .name | Quote }}
+                ready: true
+                restartCount: 0
+                {{ if eq .restartPolicy "Always" }}
+                started: true
+                state:
+                  running:
+                    startedAt: {{ $now | Quote }}
+                {{ else }}
+                state:
+                  terminated:
+                    exitCode: 0
+                    finishedAt: {{ $now | Quote }}
+                    reason: Completed
+                    startedAt: {{ (or .status.startTime $now) | Quote }}
+                {{ end }}
+              {{ end }}
+
+              {{ $hostIPs := NodeIPsWith .spec.nodeName }}
+              {{ with $hostIPs }}
+              hostIP: {{ index . 0 | Quote }}
+              hostIPs:
+              {{ range . }}
+              - ip: {{ . | Quote }}
+              {{ end }}
+              {{ end }}
+              {{ $podIPs := PodIPsWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) }}
+              {{ with $podIPs }}
+              podIP: {{ index . 0 | Quote }}
+              podIPs:
+              {{ range . }}
+              - ip: {{ . | Quote }}
+              {{ end }}
+              {{ end }}
+              phase: Running
+              startTime: {{ $now | Quote }}
+    ---
+    apiVersion: kwok.x-k8s.io/v1alpha1
+    kind: Stage
+    metadata:
+      name: pod-timed-complete
+    spec:
+      resourceRef:
+        apiGroup: v1
+        kind: Pod
+      selector:
+        matchExpressions:
+          - jq:
+              key: '.metadata.deletionTimestamp'
+              operator: DoesNotExist
+          - jq:
+              key: '.status.phase'
+              operator: In
+              values:
+                - "Running"
+          - jq:
+              key: '.metadata.annotations["miniacp.io/run-duration"]'
+              operator: Exists
+      delay:
+        durationFrom:
+          expressionFrom: '.metadata.annotations["miniacp.io/run-duration"]'
+      steps:
+        - patch:
+            root: status
+            subresource: status
+            template: |
+              {{ $now := Now }}
+              conditions:
+              - lastTransitionTime: {{ $now | Quote }}
+                reason: PodCompleted
+                status: "False"
+                type: Ready
+              - lastTransitionTime: {{ $now | Quote }}
+                reason: PodCompleted
+                status: "False"
+                type: ContainersReady
+              containerStatuses:
+              {{ range .spec.containers }}
+              - image: {{ .image | Quote }}
+                name: {{ .name | Quote }}
+                ready: false
+                restartCount: 0
+                started: false
+                state:
+                  terminated:
+                    exitCode: 0
+                    finishedAt: {{ $now | Quote }}
+                    reason: Completed
+                    startedAt: {{ (or .status.startTime $now) | Quote }}
+              {{ end }}
+              phase: Succeeded
+    ---
+    apiVersion: kwok.x-k8s.io/v1alpha1
+    kind: Stage
+    metadata:
+      name: pod-delete
+    spec:
+      resourceRef:
+        apiGroup: v1
+        kind: Pod
+      selector:
+        matchExpressions:
+          - jq:
+              key: '.metadata.deletionTimestamp'
+              operator: Exists
+      delay:
+        durationMilliseconds: 0
+      steps:
+        - delete: true
+  nodes-6x-default.yaml: |
+    apiVersion: v1
+    kind: Node
+    metadata:
+      name: node-h100-01
+      labels:
+        type: kwok
+        miniacp.io/managed-gpu-node: "true"
+        miniacp.io/flavor: gpu-8x
+        nvidia.com/gpu.product: NVIDIA-H100-80GB
+        kubernetes.io/hostname: node-h100-01
+        node.kubernetes.io/exclude-from-external-load-balancers: "true"
+      annotations:
+        kwok.x-k8s.io/node: fake
+    spec:
+      providerID: kwok://node-h100-01
+      taints:
+        - key: kwok.x-k8s.io/node
+          value: fake
+          effect: NoSchedule
+        - key: nvidia.com/gpu
+          value: present
+          effect: NoSchedule
+    status:
+      capacity:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "8"
+      allocatable:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "8"
+    ---
+    apiVersion: v1
+    kind: Node
+    metadata:
+      name: node-h100-02
+      labels:
+        type: kwok
+        miniacp.io/managed-gpu-node: "true"
+        miniacp.io/flavor: gpu-8x
+        nvidia.com/gpu.product: NVIDIA-H100-80GB
+        kubernetes.io/hostname: node-h100-02
+        node.kubernetes.io/exclude-from-external-load-balancers: "true"
+      annotations:
+        kwok.x-k8s.io/node: fake
+    spec:
+      providerID: kwok://node-h100-02
+      taints:
+        - key: kwok.x-k8s.io/node
+          value: fake
+          effect: NoSchedule
+        - key: nvidia.com/gpu
+          value: present
+          effect: NoSchedule
+    status:
+      capacity:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "8"
+      allocatable:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "8"
+    ---
+    apiVersion: v1
+    kind: Node
+    metadata:
+      name: node-a
+      labels:
+        type: kwok
+        miniacp.io/managed-gpu-node: "true"
+        miniacp.io/flavor: gpu-4x
+        nvidia.com/gpu.product: NVIDIA-A100-80GB
+        kubernetes.io/hostname: node-a
+        node.kubernetes.io/exclude-from-external-load-balancers: "true"
+      annotations:
+        kwok.x-k8s.io/node: fake
+    spec:
+      providerID: kwok://node-a
+      taints:
+        - key: kwok.x-k8s.io/node
+          value: fake
+          effect: NoSchedule
+        - key: nvidia.com/gpu
+          value: present
+          effect: NoSchedule
+    status:
+      capacity:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "4"
+      allocatable:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "4"
+    ---
+    apiVersion: v1
+    kind: Node
+    metadata:
+      name: node-a-02
+      labels:
+        type: kwok
+        miniacp.io/managed-gpu-node: "true"
+        miniacp.io/flavor: gpu-4x
+        nvidia.com/gpu.product: NVIDIA-A100-80GB
+        kubernetes.io/hostname: node-a-02
+        node.kubernetes.io/exclude-from-external-load-balancers: "true"
+      annotations:
+        kwok.x-k8s.io/node: fake
+    spec:
+      providerID: kwok://node-a-02
+      taints:
+        - key: kwok.x-k8s.io/node
+          value: fake
+          effect: NoSchedule
+        - key: nvidia.com/gpu
+          value: present
+          effect: NoSchedule
+    status:
+      capacity:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "4"
+      allocatable:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "4"
+    ---
+    apiVersion: v1
+    kind: Node
+    metadata:
+      name: node-b
+      labels:
+        type: kwok
+        miniacp.io/managed-gpu-node: "true"
+        miniacp.io/flavor: gpu-2x
+        nvidia.com/gpu.product: NVIDIA-L4-24GB
+        kubernetes.io/hostname: node-b
+        node.kubernetes.io/exclude-from-external-load-balancers: "true"
+      annotations:
+        kwok.x-k8s.io/node: fake
+    spec:
+      providerID: kwok://node-b
+      taints:
+        - key: kwok.x-k8s.io/node
+          value: fake
+          effect: NoSchedule
+        - key: nvidia.com/gpu
+          value: present
+          effect: NoSchedule
+    status:
+      capacity:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "2"
+      allocatable:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "2"
+    ---
+    apiVersion: v1
+    kind: Node
+    metadata:
+      name: node-b-02
+      labels:
+        type: kwok
+        miniacp.io/managed-gpu-node: "true"
+        miniacp.io/flavor: gpu-2x
+        nvidia.com/gpu.product: NVIDIA-L4-24GB
+        kubernetes.io/hostname: node-b-02
+        node.kubernetes.io/exclude-from-external-load-balancers: "true"
+      annotations:
+        kwok.x-k8s.io/node: fake
+    spec:
+      providerID: kwok://node-b-02
+      taints:
+        - key: kwok.x-k8s.io/node
+          value: fake
+          effect: NoSchedule
+        - key: nvidia.com/gpu
+          value: present
+          effect: NoSchedule
+    status:
+      capacity:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "2"
+      allocatable:
+        cpu: "32"
+        memory: "256Gi"
+        pods: "110"
+        nvidia.com/gpu: "2"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kwok-bootstrap
+  namespace: miniacp-system
+  labels:
+    app.kubernetes.io/name: kwok-bootstrap
+    app.kubernetes.io/part-of: miniacp
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 60
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kwok-bootstrap
+        app.kubernetes.io/part-of: miniacp
+    spec:
+      serviceAccountName: kwok-bootstrap
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: alpine/kubectl:1.34.2
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              echo "[kwok-bootstrap] Waiting for Stage CRD to be Established..."
+              kubectl wait --for=condition=Established crd/stages.kwok.x-k8s.io --timeout=120s
+
+              echo "[kwok-bootstrap] Applying curated KWOK Stages..."
+              kubectl apply -f /etc/kwok/stages.yaml
+
+              echo "[kwok-bootstrap] Ensuring 6 virtual GPU nodes (28 GPUs) without overwriting live taints..."
+              mkdir -p /tmp/kwok-nodes
+              awk '
+                BEGIN { doc = 0 }
+                /^---[[:space:]]*$/ { doc++; next }
+                {
+                  file = sprintf("/tmp/kwok-nodes/doc-%02d.yaml", doc)
+                  print > file
+                }
+              ' /etc/kwok/nodes-6x-default.yaml
+
+              for doc_file in /tmp/kwok-nodes/doc-*.yaml; do
+                [ -f "${doc_file}" ] || continue
+                node_name="$(awk '/^  name:[[:space:]]+/ { print $2; exit }' "${doc_file}")"
+                gpu_count="$(awk '/nvidia\.com\/gpu:[[:space:]]+/ { val = $2; gsub(/"/, "", val); print val; exit }' "${doc_file}")"
+                [ -n "${node_name}" ] || continue
+
+                if ! kubectl get node "${node_name}" >/dev/null 2>&1; then
+                  echo "[kwok-bootstrap] Creating virtual GPU node ${node_name}..."
+                  kubectl create -f "${doc_file}"
+                else
+                  echo "[kwok-bootstrap] Node ${node_name} already exists; preserving live taints and unschedulable state"
+                fi
+
+                cur_gpu="$(kubectl get node "${node_name}" -o jsonpath='{.status.allocatable.nvidia\.com/gpu}' 2>/dev/null || true)"
+                if [ "${cur_gpu}" != "${gpu_count}" ]; then
+                  echo "[kwok-bootstrap] Patching /status GPU capacity (${gpu_count}) on ${node_name}..."
+                  kubectl patch node "${node_name}" --subresource=status --type=merge -p \
+                    "{\"status\":{\"capacity\":{\"cpu\":\"32\",\"memory\":\"256Gi\",\"pods\":\"110\",\"nvidia.com/gpu\":\"${gpu_count}\"},\"allocatable\":{\"cpu\":\"32\",\"memory\":\"256Gi\",\"pods\":\"110\",\"nvidia.com/gpu\":\"${gpu_count}\"}}}"
+                fi
+              done
+
+              echo "[kwok-bootstrap] Waiting for non-DOWN virtual GPU nodes to reach Ready=True..."
+              for doc_file in /tmp/kwok-nodes/doc-*.yaml; do
+                [ -f "${doc_file}" ] || continue
+                node_name="$(awk '/^  name:[[:space:]]+/ { print $2; exit }' "${doc_file}")"
+                [ -n "${node_name}" ] || continue
+                admin_state="$(kubectl get node "${node_name}" -o jsonpath='{.metadata.annotations.miniacp\.io/node-state}' 2>/dev/null || true)"
+                if [ "${admin_state}" = "down" ]; then
+                  echo "[kwok-bootstrap] Skipping Ready wait on ${node_name} (annotated miniacp.io/node-state=down)"
+                  continue
+                fi
+                kubectl wait --for=condition=Ready "node/${node_name}" --timeout=120s
+              done
+              kubectl get nodes -l miniacp.io/managed-gpu-node=true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: manifests
+              mountPath: /etc/kwok
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: manifests
+          configMap:
+            name: kwok-bootstrap-manifests
+        - name: tmp
+          emptyDir: {}

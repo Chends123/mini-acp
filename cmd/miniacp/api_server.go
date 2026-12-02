@@ -34,7 +34,7 @@ func newAPIServerCmd() *cobra.Command {
 			logger := slog.Default().With("component", "api-server")
 			ctx := cmd.Context()
 
-			coord, pool, err := runtime.OpenCoordinator(ctx, databaseURL, coordinator.Config{})
+			coord, pool, err := openCoordinatorWithRetry(ctx, databaseURL, coordinator.Config{}, logger)
 			if err != nil {
 				return err
 			}

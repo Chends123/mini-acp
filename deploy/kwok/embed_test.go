@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"strconv"
 	"testing"
 
@@ -37,7 +38,8 @@ type rawNodeDoc struct {
 		Annotations map[string]string `yaml:"annotations"`
 	} `yaml:"metadata"`
 	Spec struct {
-		Taints []struct {
+		ProviderID string `yaml:"providerID"`
+		Taints     []struct {
 			Key    string `yaml:"key"`
 			Value  string `yaml:"value"`
 			Effect string `yaml:"effect"`
@@ -167,11 +169,15 @@ func TestEmbeddedNodeManifests(t *testing.T) {
 					doc.Metadata.Labels["miniacp.io/managed-gpu-node"] != "true" ||
 					doc.Metadata.Labels["miniacp.io/flavor"] != want.flavor ||
 					doc.Metadata.Labels["nvidia.com/gpu.product"] != want.model ||
-					doc.Metadata.Labels["kubernetes.io/hostname"] != doc.Metadata.Name {
+					doc.Metadata.Labels["kubernetes.io/hostname"] != doc.Metadata.Name ||
+					doc.Metadata.Labels["node.kubernetes.io/exclude-from-external-load-balancers"] != "true" {
 					t.Errorf("node %s has unexpected labels: %v", doc.Metadata.Name, doc.Metadata.Labels)
 				}
 				if doc.Metadata.Annotations["kwok.x-k8s.io/node"] != "fake" {
 					t.Errorf("node %s missing kwok.x-k8s.io/node=fake annotation", doc.Metadata.Name)
+				}
+				if wantPID := "kwok://" + doc.Metadata.Name; doc.Spec.ProviderID != wantPID {
+					t.Errorf("node %s providerID = %q, want %q", doc.Metadata.Name, doc.Spec.ProviderID, wantPID)
 				}
 				if len(doc.Spec.Taints) != 2 {
 					t.Errorf("node %s expected 2 taints, got %d", doc.Metadata.Name, len(doc.Spec.Taints))
@@ -190,5 +196,47 @@ func TestEmbeddedNodeManifests(t *testing.T) {
 				t.Errorf("%s total GPUs = %d, want %d", tc.file, totalGPUs, tc.wantGPUs)
 			}
 		})
+	}
+}
+
+type rawConfigMapDoc struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name string `yaml:"name"`
+	} `yaml:"metadata"`
+	Data map[string]string `yaml:"data"`
+}
+
+func TestK8sKWOKBootstrapConfigMapInSync(t *testing.T) {
+	const k8sPath = "../k8s/base/kwok.yaml"
+	rawK8s, err := os.ReadFile(k8sPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", k8sPath, err)
+	}
+
+	docs := decodeYAMLStream[rawConfigMapDoc](t, rawK8s)
+	var found *rawConfigMapDoc
+	for i := range docs {
+		if docs[i].Kind == "ConfigMap" && docs[i].Metadata.Name == "kwok-bootstrap-manifests" {
+			found = &docs[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("ConfigMap kwok-bootstrap-manifests not found in %s", k8sPath)
+	}
+
+	for _, key := range []string{"stages.yaml", "nodes-6x-default.yaml"} {
+		wantBytes, err := fs.ReadFile(kwok.FS, key)
+		if err != nil {
+			t.Fatalf("read embedded %s: %v", key, err)
+		}
+		got, ok := found.Data[key]
+		if !ok {
+			t.Fatalf("ConfigMap kwok-bootstrap-manifests missing key %q", key)
+		}
+		if got != string(wantBytes) {
+			t.Errorf("ConfigMap kwok-bootstrap-manifests[%q] drifted from deploy/kwok/%s", key, key)
+		}
 	}
 }

@@ -26,7 +26,7 @@ func TestRootCommandHelpAndSubcommands(t *testing.T) {
 		t.Fatalf("execute --help: %v", err)
 	}
 	out := buf.String()
-	for _, sub := range []string{"api-server", "scheduler", "controller-manager"} {
+	for _, sub := range []string{"api-server", "scheduler", "controller-manager", "check-invariants"} {
 		if !strings.Contains(out, sub) {
 			t.Fatalf("expected --help output to mention %q, got:\n%s", sub, out)
 		}
@@ -38,7 +38,7 @@ func TestSubcommandsRequireDatabaseURLAndValidateEnv(t *testing.T) {
 	t.Setenv("POLL_INTERVAL", "")
 	t.Setenv("ENABLE_LEADER_ELECTION", "")
 
-	for _, sub := range []string{"api-server", "scheduler", "controller-manager"} {
+	for _, sub := range []string{"api-server", "scheduler", "controller-manager", "check-invariants"} {
 		cmd := newRootCmd()
 		cmd.SetArgs([]string{sub})
 		err := cmd.ExecuteContext(context.Background())
