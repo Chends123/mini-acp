@@ -11,10 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
+	"github.com/Chends123/mini-acp/internal/coordinator"
 	"github.com/Chends123/mini-acp/internal/runtime"
 )
+
+const startupDBRetryWindow = 20 * time.Second
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
@@ -28,8 +32,35 @@ func newRootCmd() *cobra.Command {
 		newAPIServerCmd(),
 		newSchedulerCmd(),
 		newControllerManagerCmd(),
+		newCheckInvariantsCmd(),
 	)
 	return root
+}
+
+func openCoordinatorWithRetry(
+	ctx context.Context,
+	databaseURL string,
+	cfg coordinator.Config,
+	logger *slog.Logger,
+) (*coordinator.Coordinator, *pgxpool.Pool, error) {
+	deadline := time.Now().Add(startupDBRetryWindow)
+	for attempt := 1; ; attempt++ {
+		coord, pool, err := runtime.OpenCoordinator(ctx, databaseURL, cfg)
+		if err == nil {
+			return coord, pool, nil
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return nil, nil, err
+		}
+		if logger != nil && attempt == 1 {
+			logger.Warn("waiting for postgresql readiness on startup", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 func resolveString(cmd *cobra.Command, flagName, envKey, current string) string {

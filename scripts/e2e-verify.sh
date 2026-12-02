@@ -3,9 +3,12 @@ set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:${MINIACP_PORT:-18080}}"
 BASE_URL="${BASE_URL%/}"
+ADMIN_BASE_URL="${ADMIN_BASE_URL:-${BASE_URL}}"
+ADMIN_BASE_URL="${ADMIN_BASE_URL%/}"
 CHECK_K8S="${CHECK_K8S:-false}"
 WORKLOAD_NAMESPACE="${WORKLOAD_NAMESPACE:-miniacp-workloads}"
 RUN_ID="$(date +%s)-$$"
+NODES_MUTATED_BY_E2E="false"
 
 log() {
   printf '[e2e] %s\n' "$*"
@@ -16,10 +19,20 @@ fail() {
   exit 1
 }
 
+for cmd_name in curl python3; do
+  command -v "${cmd_name}" >/dev/null 2>&1 || fail "required CLI dependency '${cmd_name}' not found in PATH"
+done
+if [ "${CHECK_K8S}" = "true" ]; then
+  command -v kubectl >/dev/null 2>&1 || fail "required CLI dependency 'kubectl' not found in PATH when CHECK_K8S=true"
+fi
+
 cleanup() {
-  # Always restore node admin states so the target cluster stays healthy even on failure.
+  if [ "${NODES_MUTATED_BY_E2E}" != "true" ]; then
+    return 0
+  fi
+  # Restore node admin states only when this E2E run reached the node-mutation phase.
   for node in node-a node-a-02; do
-    curl -fsS -X PATCH "${BASE_URL}/api/v1/admin/nodes/${node}/state" \
+    curl -fsS -X PATCH "${ADMIN_BASE_URL}/api/v1/admin/nodes/${node}/state" \
       -H 'Content-Type: application/json' \
       -d '{"state":"READY"}' >/dev/null 2>&1 || true
   done
@@ -47,11 +60,12 @@ else:
 ' "$1"
 }
 
-http_request() {
-  local method="$1"
-  local path="$2"
-  local body="${3:-}"
-  local extra_header="${4:-}"
+http_request_target() {
+  local target_base="$1"
+  local method="$2"
+  local path="$3"
+  local body="${4:-}"
+  local extra_header="${5:-}"
   local tmp_body
   tmp_body="$(mktemp)"
   local code
@@ -60,22 +74,30 @@ http_request() {
       -H 'Content-Type: application/json' \
       -H "${extra_header}" \
       -d "${body}" \
-      "${BASE_URL}${path}")"
+      "${target_base}${path}")"
   elif [ -n "${body}" ]; then
     code="$(curl -sS -o "${tmp_body}" -w '%{http_code}' -X "${method}" \
       -H 'Content-Type: application/json' \
       -d "${body}" \
-      "${BASE_URL}${path}")"
+      "${target_base}${path}")"
   elif [ -n "${extra_header}" ]; then
     code="$(curl -sS -o "${tmp_body}" -w '%{http_code}' -X "${method}" \
       -H "${extra_header}" \
-      "${BASE_URL}${path}")"
+      "${target_base}${path}")"
   else
-    code="$(curl -sS -o "${tmp_body}" -w '%{http_code}' -X "${method}" "${BASE_URL}${path}")"
+    code="$(curl -sS -o "${tmp_body}" -w '%{http_code}' -X "${method}" "${target_base}${path}")"
   fi
   HTTP_STATUS="${code}"
   HTTP_BODY="$(cat "${tmp_body}")"
   rm -f "${tmp_body}"
+}
+
+http_request() {
+  http_request_target "${BASE_URL}" "$@"
+}
+
+http_admin_request() {
+  http_request_target "${ADMIN_BASE_URL}" "$@"
 }
 
 wait_for_condition() {
@@ -183,7 +205,7 @@ sys.exit(1)
 ' "${node_id}" "${want_state}"
 }
 
-log "Target BASE_URL=${BASE_URL} (CHECK_K8S=${CHECK_K8S})"
+log "Target BASE_URL=${BASE_URL} ADMIN_BASE_URL=${ADMIN_BASE_URL} (CHECK_K8S=${CHECK_K8S})"
 
 # 1. Probes, SPA HTML + JS bundle, and Prometheus metrics
 log "1/7 Checking /healthz, /readyz, SPA assets, and /metrics..."
@@ -301,7 +323,8 @@ log "    All binpack and drain-reservation tasks completed and released GPUs"
 
 # 5. Live node failover (node-a DOWN -> Attempt #1 EVICTED -> Attempt #2 rescheduled onto node-a-02 -> COMPLETED)
 log "5/7 Testing live node-a failover (EVICTED Attempt #1 -> Attempt #2 on node-a-02 -> COMPLETED)..."
-http_request PATCH "/api/v1/admin/nodes/node-a-02/state" '{"state":"CORDONED"}'
+NODES_MUTATED_BY_E2E="true"
+http_admin_request PATCH "/api/v1/admin/nodes/node-a-02/state" '{"state":"CORDONED"}'
 [ "${HTTP_STATUS}" = "200" ] || fail "cordon node-a-02 failed (${HTTP_STATUS}): ${HTTP_BODY}"
 
 http_request POST "/api/v1/tasks" "{\"name\":\"e2e-failover-${RUN_ID}\",\"gpu_count\":4,\"flavor\":\"gpu-4x\",\"priority\":2,\"run_duration_sec\":35}"
@@ -319,11 +342,11 @@ if [ "${CHECK_K8S}" = "true" ]; then
 fi
 
 # Uncordon node-a-02 and confirm READY before marking node-a DOWN
-http_request PATCH "/api/v1/admin/nodes/node-a-02/state" '{"state":"READY"}'
+http_admin_request PATCH "/api/v1/admin/nodes/node-a-02/state" '{"state":"READY"}'
 [ "${HTTP_STATUS}" = "200" ] || fail "uncordon node-a-02 failed (${HTTP_STATUS}): ${HTTP_BODY}"
 wait_for_condition 20 "node-a-02 READY before failover" check_node_state "node-a-02" "READY"
 
-http_request PATCH "/api/v1/admin/nodes/node-a/state" '{"state":"DOWN"}'
+http_admin_request PATCH "/api/v1/admin/nodes/node-a/state" '{"state":"DOWN"}'
 [ "${HTTP_STATUS}" = "200" ] || fail "mark node-a DOWN failed (${HTTP_STATUS}): ${HTTP_BODY}"
 
 wait_for_condition 30 "failover Attempt #2 rescheduled onto node-a-02" check_task_running_on_node_attempt "${fo_id}" "node-a-02" 2
@@ -342,9 +365,10 @@ log "    Failover confirmed: Attempt #1 (node-a) EVICTED -> Attempt #2 (node-a-0
 
 # 6. Recover node-a and verify cluster returns to clean 6 READY / 28 free GPUs
 log "6/7 Recovering node-a to READY and verifying clean cluster convergence..."
-http_request PATCH "/api/v1/admin/nodes/node-a/state" '{"state":"READY"}'
+http_admin_request PATCH "/api/v1/admin/nodes/node-a/state" '{"state":"READY"}'
 [ "${HTTP_STATUS}" = "200" ] || fail "recover node-a failed (${HTTP_STATUS}): ${HTTP_BODY}"
 wait_for_condition 45 "all 6 nodes READY with 28 free GPUs after recovery" check_all_nodes_ready_free
+NODES_MUTATED_BY_E2E="false"
 
 # 7. Final summary & metrics sanity check
 log "7/7 Checking final cluster summary and Prometheus metrics..."

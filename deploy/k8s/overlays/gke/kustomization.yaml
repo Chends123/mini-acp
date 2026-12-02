@@ -7,10 +7,10 @@ resources:
 images:
   - name: miniacp
     newName: asia-east1-docker.pkg.dev/project-2caf212c-849b-4b92-a78/miniacp/miniacp
-    newTag: v1
+    newTag: v2
   - name: miniacp-web
     newName: asia-east1-docker.pkg.dev/project-2caf212c-849b-4b92-a78/miniacp/miniacp-web
-    newTag: v1
+    newTag: v2
 
 patches:
   - path: patch-web-loadbalancer.yaml

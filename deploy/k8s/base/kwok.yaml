@@ -592,22 +592,26 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["events"]
-    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+    verbs: ["create", "patch", "update"]
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
-    resources: ["nodes/status", "pods/status"]
+    resources: ["nodes/status"]
+    resourceNames:
+      - node-h100-01
+      - node-h100-02
+      - node-a
+      - node-a-02
+      - node-b
+      - node-b-02
     verbs: ["patch", "update"]
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["delete", "get", "list", "patch", "update", "watch"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["create", "get", "list", "patch", "update", "watch"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["kwok.x-k8s.io"]
     resources: ["stages"]
-    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["kwok.x-k8s.io"]
     resources: ["stages/status"]
     verbs: ["patch", "update"]
@@ -620,6 +624,57 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: miniacp-kwok-controller
+subjects:
+  - kind: ServiceAccount
+    name: kwok-controller
+    namespace: miniacp-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: miniacp-kwok-controller-workloads
+  namespace: miniacp-workloads
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: miniacp-kwok-controller-workloads
+  namespace: miniacp-workloads
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: miniacp-kwok-controller-workloads
+subjects:
+  - kind: ServiceAccount
+    name: kwok-controller
+    namespace: miniacp-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: miniacp-kwok-controller-node-leases
+  namespace: kube-node-lease
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create", "get", "list", "patch", "update", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: miniacp-kwok-controller-node-leases
+  namespace: kube-node-lease
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: miniacp-kwok-controller-node-leases
 subjects:
   - kind: ServiceAccount
     name: kwok-controller
@@ -737,9 +792,16 @@ rules:
     verbs: ["get", "list", "watch", "create", "patch", "update"]
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get", "list", "watch", "create", "patch", "update"]
+    verbs: ["get", "list", "watch", "create"]
   - apiGroups: [""]
-    resources: ["nodes/status"]
+    resources: ["nodes", "nodes/status"]
+    resourceNames:
+      - node-h100-01
+      - node-h100-02
+      - node-a
+      - node-a-02
+      - node-b
+      - node-b-02
     verbs: ["patch", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1357,6 +1419,7 @@ metadata:
     app.kubernetes.io/part-of: miniacp
 spec:
   backoffLimit: 6
+  ttlSecondsAfterFinished: 60
   template:
     metadata:
       labels:
@@ -1386,30 +1449,50 @@ spec:
               echo "[kwok-bootstrap] Applying curated KWOK Stages..."
               kubectl apply -f /etc/kwok/stages.yaml
 
-              echo "[kwok-bootstrap] Applying 6 virtual GPU nodes (28 GPUs)..."
-              kubectl apply -f /etc/kwok/nodes-6x-default.yaml
-
-              node_specs="$(awk '
-                /^---/ {
-                  if (name != "" && gpu != "") { print name " " gpu }
-                  name = ""; gpu = ""; next
+              echo "[kwok-bootstrap] Ensuring 6 virtual GPU nodes (28 GPUs) without overwriting live taints..."
+              mkdir -p /tmp/kwok-nodes
+              awk '
+                BEGIN { doc = 0 }
+                /^---[[:space:]]*$/ { doc++; next }
+                {
+                  file = sprintf("/tmp/kwok-nodes/doc-%02d.yaml", doc)
+                  print > file
                 }
-                /^  name:[[:space:]]+/ { name = $2; next }
-                /nvidia\.com\/gpu:[[:space:]]+/ { val = $2; gsub(/"/, "", val); gpu = val; next }
-                END { if (name != "" && gpu != "") { print name " " gpu } }
-              ' /etc/kwok/nodes-6x-default.yaml)"
+              ' /etc/kwok/nodes-6x-default.yaml
 
-              echo "${node_specs}" | while read -r node_name gpu_count; do
+              for doc_file in /tmp/kwok-nodes/doc-*.yaml; do
+                [ -f "${doc_file}" ] || continue
+                node_name="$(awk '/^  name:[[:space:]]+/ { print $2; exit }' "${doc_file}")"
+                gpu_count="$(awk '/nvidia\.com\/gpu:[[:space:]]+/ { val = $2; gsub(/"/, "", val); print val; exit }' "${doc_file}")"
                 [ -n "${node_name}" ] || continue
+
+                if ! kubectl get node "${node_name}" >/dev/null 2>&1; then
+                  echo "[kwok-bootstrap] Creating virtual GPU node ${node_name}..."
+                  kubectl create -f "${doc_file}"
+                else
+                  echo "[kwok-bootstrap] Node ${node_name} already exists; preserving live taints and unschedulable state"
+                fi
+
                 cur_gpu="$(kubectl get node "${node_name}" -o jsonpath='{.status.allocatable.nvidia\.com/gpu}' 2>/dev/null || true)"
                 if [ "${cur_gpu}" != "${gpu_count}" ]; then
                   echo "[kwok-bootstrap] Patching /status GPU capacity (${gpu_count}) on ${node_name}..."
-                  kubectl patch node "${node_name}" --subresource=status --type=merge -p                     "{\"status\":{\"capacity\":{\"cpu\":\"32\",\"memory\":\"256Gi\",\"pods\":\"110\",\"nvidia.com/gpu\":\"${gpu_count}\" },\"allocatable\":{\"cpu\":\"32\",\"memory\":\"256Gi\",\"pods\":\"110\",\"nvidia.com/gpu\":\"${gpu_count}\" }}}"
+                  kubectl patch node "${node_name}" --subresource=status --type=merge -p \
+                    "{\"status\":{\"capacity\":{\"cpu\":\"32\",\"memory\":\"256Gi\",\"pods\":\"110\",\"nvidia.com/gpu\":\"${gpu_count}\"},\"allocatable\":{\"cpu\":\"32\",\"memory\":\"256Gi\",\"pods\":\"110\",\"nvidia.com/gpu\":\"${gpu_count}\"}}}"
                 fi
               done
 
-              echo "[kwok-bootstrap] Waiting for all 6 virtual GPU nodes to reach Ready=True..."
-              kubectl wait --for=condition=Ready node -l miniacp.io/managed-gpu-node=true --timeout=120s
+              echo "[kwok-bootstrap] Waiting for non-DOWN virtual GPU nodes to reach Ready=True..."
+              for doc_file in /tmp/kwok-nodes/doc-*.yaml; do
+                [ -f "${doc_file}" ] || continue
+                node_name="$(awk '/^  name:[[:space:]]+/ { print $2; exit }' "${doc_file}")"
+                [ -n "${node_name}" ] || continue
+                admin_state="$(kubectl get node "${node_name}" -o jsonpath='{.metadata.annotations.miniacp\.io/node-state}' 2>/dev/null || true)"
+                if [ "${admin_state}" = "down" ]; then
+                  echo "[kwok-bootstrap] Skipping Ready wait on ${node_name} (annotated miniacp.io/node-state=down)"
+                  continue
+                fi
+                kubectl wait --for=condition=Ready "node/${node_name}" --timeout=120s
+              done
               kubectl get nodes -l miniacp.io/managed-gpu-node=true
           securityContext:
             allowPrivilegeEscalation: false

@@ -58,13 +58,13 @@ func newSchedulerCmd() *cobra.Command {
 			logger := slog.Default().With("component", "scheduler")
 			ctx := cmd.Context()
 
-			coord, pool, err := runtime.OpenCoordinator(ctx, databaseURL, coordinator.Config{
+			coord, pool, err := openCoordinatorWithRetry(ctx, databaseURL, coordinator.Config{
 				Policy: policy.Config{
 					PriorityStepSec:    priorityStepSec,
 					MaxReservedPerTier: maxReservedPerTier,
 				},
 				FallbackPollInterval: pollInterval,
-			})
+			}, logger)
 			if err != nil {
 				return err
 			}

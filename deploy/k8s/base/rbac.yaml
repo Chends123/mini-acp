@@ -83,14 +83,21 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["nodes"]
-    verbs: ["get", "list", "watch", "patch", "update"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    resourceNames:
+      - node-h100-01
+      - node-h100-02
+      - node-a
+      - node-a-02
+      - node-b
+      - node-b-02
+    verbs: ["patch", "update"]
   - apiGroups: [""]
     resources: ["namespaces"]
     resourceNames: ["miniacp-system", "miniacp-workloads"]
     verbs: ["get"]
-  - apiGroups: [""]
-    resources: ["namespaces"]
-    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

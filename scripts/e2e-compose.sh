@@ -3,12 +3,19 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-PORT="${MINIACP_PORT:-18080}"
-BASE_URL="${BASE_URL:-http://127.0.0.1:${PORT}}"
+
+if [ -z "${MINIACP_PORT:-}" ] && [ -n "${BASE_URL:-}" ]; then
+  if [[ "${BASE_URL%/}" =~ ^http://(127\.0\.0\.1|localhost):([0-9]+)$ ]]; then
+    MINIACP_PORT="${BASH_REMATCH[2]}"
+  fi
+fi
+export MINIACP_PORT="${MINIACP_PORT:-18080}"
+BASE_URL="${BASE_URL:-http://127.0.0.1:${MINIACP_PORT}}"
+BASE_URL="${BASE_URL%/}"
 
 cd "${ROOT_DIR}"
 
-echo "[e2e-compose] Ensuring multi-replica Docker Compose stack is up and healthy..."
+echo "[e2e-compose] Ensuring multi-replica Docker Compose stack is up and healthy on port ${MINIACP_PORT}..."
 docker compose up -d --build --wait
 
 for svc in api-server scheduler controller-manager; do
@@ -22,3 +29,7 @@ for svc in api-server scheduler controller-manager; do
 done
 
 BASE_URL="${BASE_URL}" CHECK_K8S=false bash "${SCRIPT_DIR}/e2e-verify.sh"
+
+echo "[e2e-compose] Verifying PostgreSQL ACID invariants via 'miniacp check-invariants'..."
+docker compose exec -T api-server /usr/local/bin/miniacp check-invariants
+echo "[e2e-compose] PASS: Multi-replica Compose E2E and AssertInvariants succeeded"
