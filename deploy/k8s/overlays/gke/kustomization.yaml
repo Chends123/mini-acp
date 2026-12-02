@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+images:
+  - name: miniacp
+    newName: asia-east1-docker.pkg.dev/project-2caf212c-849b-4b92-a78/miniacp/miniacp
+    newTag: v1
+  - name: miniacp-web
+    newName: asia-east1-docker.pkg.dev/project-2caf212c-849b-4b92-a78/miniacp/miniacp-web
+    newTag: v1
+
+patches:
+  - path: patch-web-loadbalancer.yaml
+  - path: patch-postgres-storage.yaml
